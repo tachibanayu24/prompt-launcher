@@ -71,7 +71,8 @@ import Testing
 
     @Test func codeBlocksKeepTheirLinesInOneBlock() {
         let rendered = render("Before\n\n```swift\nlet x = 1\n  indented\n```\n\nAfter")
-        #expect(rendered.string == "Before\nlet x = 1\n  indented\nAfter")
+        // An empty line sets the block apart on both sides.
+        #expect(rendered.string == "Before\n\nlet x = 1\n  indented\n\nAfter")
         let first: NSParagraphStyle? = attribute(.paragraphStyle, of: "let x", in: rendered)
         let second: NSParagraphStyle? = attribute(.paragraphStyle, of: "indented", in: rendered)
         #expect(first?.textBlocks.first is CodeTextBlock)
@@ -92,6 +93,15 @@ import Testing
         #expect(cellBlock?.startingRow == 2)
         #expect(cellBlock?.startingColumn == 1)
         #expect(cell?.alignment == .right)
+    }
+
+    @Test func blocksThatStandApartKeepTheirDistanceFromEachOther() {
+        let rendered = render("```\ncode\n```\n| A |\n|---|\n| 1 |\n\n> quote\n\ntext\nmore")
+        #expect(rendered.string == "code\n\nA\n1\n\nquote\n\ntext\u{2028}more")
+        let gapRange = (rendered.string as NSString).range(of: "\n\n")
+        let gap = rendered.attribute(.paragraphStyle, at: gapRange.location + 1, effectiveRange: nil) as? NSParagraphStyle
+        #expect(gap?.maximumLineHeight == 12)
+        #expect(gap?.textBlocks.isEmpty == true)
     }
 
     @Test func quotesAreSetOff() {

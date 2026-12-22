@@ -96,9 +96,14 @@ struct MarkdownRenderer {
 
         let out = NSMutableAttributedString()
         var context = Context()
+        var previousStandalone: Int?
         for (index, block) in blocks.enumerated() {
             let kinds = block.intent?.components ?? []
             let isLast = index == blocks.count - 1
+            // Code, tables, quotes and rules stand apart from the text around them — and from each other.
+            let standalone = MarkdownRenderer.standaloneIdentity(of: kinds)
+            if out.length > 0, standalone != previousStandalone { out.append(MarkdownRenderer.gap) }
+            previousStandalone = standalone
             append(block.runs, in: parsed, kinds: kinds, isLast: isLast, to: out, &context)
         }
         return out
@@ -110,6 +115,29 @@ struct MarkdownRenderer {
         var markedItems = Set<Int>()
         var tables: [Int: NSTextTable] = [:]
         var quotes: [Int: NSTextBlock] = [:]
+        /// A list just ended: what follows keeps a little distance.
+        var afterList = false
+    }
+
+    /// Space kept above and below the blocks that stand apart: an empty line of exactly this height.
+    /// (The margins of text blocks would do, but TextKit drops them between a block and a table.)
+    private static let blockGap: CGFloat = 12
+
+    private static var gap: NSAttributedString {
+        let style = NSMutableParagraphStyle()
+        style.minimumLineHeight = blockGap
+        style.maximumLineHeight = blockGap
+        return NSAttributedString(string: "\n", attributes: [.font: NSFont.systemFont(ofSize: 1), .paragraphStyle: style])
+    }
+
+    /// The identity of the outermost code block, table, quote or rule a block belongs to; nil for running text.
+    private static func standaloneIdentity(of kinds: [PresentationIntent.IntentType]) -> Int? {
+        kinds.last { component in
+            switch component.kind {
+            case .codeBlock, .table, .blockQuote, .thematicBreak: true
+            default: false
+            }
+        }?.identity
     }
 
     // MARK: Blocks
@@ -168,8 +196,6 @@ struct MarkdownRenderer {
                 block.setWidth(3, type: .absoluteValueType, for: .border, edge: .minX)
                 block.setBorderColor(MarkdownRenderer.rule, for: .minX)
                 block.setWidth(12, type: .absoluteValueType, for: .padding, edge: .minX)
-                block.setWidth(4, type: .absoluteValueType, for: .margin, edge: .minY)
-                block.setWidth(8, type: .absoluteValueType, for: .margin, edge: .maxY)
                 context.quotes[id] = block
                 return block
             }()
@@ -177,12 +203,13 @@ struct MarkdownRenderer {
             textColor = color.blended(withFraction: 0.35, of: .clear) ?? color
         }
 
+        if isRule || codeBlock { context.afterList = false }
+
         if isRule {
             let line = NSTextBlock()
             line.setContentWidth(100, type: .percentageValueType)
             line.setWidth(1, type: .absoluteValueType, for: .border, edge: .minY)
             line.setBorderColor(MarkdownRenderer.rule, for: .minY)
-            line.setWidth(6, type: .absoluteValueType, for: .margin, edge: .minY)
             textBlocks.append(line)
             style.textBlocks = textBlocks
             style.paragraphSpacing = 0
@@ -196,8 +223,6 @@ struct MarkdownRenderer {
             block.setContentWidth(100, type: .percentageValueType)
             block.setWidth(10, type: .absoluteValueType, for: .padding)
             block.setWidth(12, type: .absoluteValueType, for: .padding, edge: .minX)
-            block.setWidth(6, type: .absoluteValueType, for: .margin, edge: .minY)
-            block.setWidth(10, type: .absoluteValueType, for: .margin, edge: .maxY)
             textBlocks.append(block)
             style.textBlocks = textBlocks
             style.lineSpacing = 2
@@ -243,7 +268,7 @@ struct MarkdownRenderer {
         if let level = headerLevel {
             let sizes: [CGFloat] = [7, 4, 2, 1, 0, 0]
             font = .systemFont(ofSize: fontSize + sizes[min(max(level, 1), 6) - 1], weight: level <= 2 ? .bold : .semibold)
-            style.paragraphSpacingBefore = out.length == 0 ? 0 : 6
+            style.paragraphSpacingBefore = out.length == 0 ? 0 : 10
             style.paragraphSpacing = 6
         }
 
@@ -271,6 +296,10 @@ struct MarkdownRenderer {
                 style.firstLineHeadIndent = indent
             }
         }
+
+        // After a list (whose items sit close together) the next block starts a little lower.
+        if items.isEmpty, context.afterList, headerLevel == nil, cell == nil { style.paragraphSpacingBefore = 6 }
+        context.afterList = !items.isEmpty
 
         style.textBlocks = textBlocks
         var isFirstRun = true

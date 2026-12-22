@@ -24,7 +24,7 @@ final class Preferences: ObservableObject {
     static let shared = Preferences()
     private let defaults = UserDefaults.standard
 
-    /// 0 = Apple's clear Liquid Glass, 0.5 = regular Liquid Glass, 1 = tinted, nearly solid.
+    /// 0 = tinted clear Liquid Glass, 0.5 = frosted as well, 1 = nearly solid.
     @Published var opacity: Double { didSet { defaults.set(opacity, forKey: "opacity") } }
     @Published var theme: ThemeMode { didSet { defaults.set(theme.rawValue, forKey: "theme") } }
     @Published var textSize: Double { didSet { defaults.set(textSize, forKey: "textSize") } }
@@ -33,8 +33,9 @@ final class Preferences: ObservableObject {
 
     static let textSizeRange: ClosedRange<Double> = 11...20
     static let defaultTextSize: Double = 14
-    /// The fastest current model that still translates well and doesn't take selected text for instructions.
-    static let defaultModel = "gemini-3.5-flash-lite"
+    /// The cheapest current model that translated every test text, every time, and never took selected text
+    /// for instructions. (gemini-3.5-flash-lite answers sooner, but returned one text in eight untranslated.)
+    static let defaultModel = "gemini-3.1-flash-lite"
 
     var effectiveModel: String {
         let trimmed = model.trimmingCharacters(in: .whitespaces)
@@ -42,7 +43,7 @@ final class Preferences: ObservableObject {
     }
 
     private init() {
-        opacity = defaults.object(forKey: "opacity") as? Double ?? 0.7
+        opacity = defaults.object(forKey: "opacity") as? Double ?? 0.4
         theme = ThemeMode(rawValue: defaults.string(forKey: "theme") ?? "") ?? .system
         textSize = defaults.object(forKey: "textSize") as? Double ?? Preferences.defaultTextSize
         model = defaults.string(forKey: "model") ?? Preferences.defaultModel

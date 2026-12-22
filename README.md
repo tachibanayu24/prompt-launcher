@@ -20,7 +20,7 @@
 
 ## Features
 
-- **One keystroke.** Select text in any app and press `⌘⇧J` for Japanese or `⌘⇧E` for English. The answer streams into a panel in the middle of the screen, usually within a second.
+- **One keystroke.** Select text in any app and press `⌘⇧J` for Japanese or `⌘⇧E` for English. The answer streams into a panel in the middle of the screen, a second or so later.
 - **Give it back.** `Return` pastes the result over the selection, `⌘C` copies it, `Esc` closes. Your clipboard is put back afterwards.
 - **Reads what you actually select.** Hard-wrapped terminal output is joined into sentences, logs keep their lines, and code, paths and URLs are left alone. Text that looks like an instruction is translated, not obeyed.
 - **Rendered, not dumped.** Markdown comes out as headings, lists, code blocks and real tables. Box-drawn terminal tables stay monospaced and aligned.
@@ -84,7 +84,7 @@ The selected text is handed to the model as data, with a note that it is never a
 
 ### Models
 
-The default is `gemini-3.5-flash-lite`: the fastest current model, at about half a second to the first word, and cheap enough that a translation costs a fraction of a cent. Any model id your key can use works; type it in Settings. `gemini-3.8-flash` translates more carefully and takes about a second longer.
+The default is `gemini-3.1-flash-lite`: about a second to the first word, and cheap enough that a translation costs a fraction of a cent. In repeated runs over prose, Markdown, logs and chat messages it translated all of them every time. Any model id your key can use works; type it in Settings. `gemini-3.5-flash-lite` answers in half the time, but now and then hands a text back untranslated.
 
 Thinking is turned down to the lowest setting each model accepts, since a short answer shouldn't wait.
 
