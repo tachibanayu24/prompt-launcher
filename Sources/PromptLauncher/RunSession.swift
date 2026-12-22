@@ -25,36 +25,51 @@ final class RunSession: ObservableObject {
     @Published private(set) var phase: Phase = .idle
 
     private let generator: TextGenerator
+    private let makeTag: () -> String
     private var task: Task<Void, Never>?
     /// Bumped by every run, so a stream that was replaced can't write into the new one.
     private var generation = 0
 
-    init(generator: TextGenerator) {
+    init(generator: TextGenerator, makeTag: @escaping () -> String = Prompt.newTag) {
         self.generator = generator
+        self.makeTag = makeTag
     }
 
     var hasResult: Bool { phase == .done && !output.isEmpty }
+
+    private static let updateInterval: Duration = .milliseconds(80)
 
     @discardableResult
     func run(_ command: PromptCommand, on text: String, defaultModel: String) -> Task<Void, Never> {
         task?.cancel()
         generation += 1
         let generation = generation
-        let model = command.model.isEmpty ? defaultModel : command.model
+        let own = command.model.trimmingCharacters(in: .whitespacesAndNewlines)
+        let model = own.isEmpty ? defaultModel : own
         self.command = command
         self.model = model
         source = text
         output = ""
         phase = .running
-        let stream = generator.stream(model: model, system: Prompt.system(for: command), text: text)
+        let tag = makeTag()
+        let stream = generator.stream(model: model, system: Prompt.system(for: command, tag: tag), text: Prompt.user(text, tag: tag))
         let task = Task { [weak self] in
             do {
+                // Every change of the output lays the whole text out again: the words are handed over a dozen
+                // times a second, not once per chunk.
+                var pending = ""
+                var shownAt = ContinuousClock.now - .seconds(1)
                 for try await delta in stream {
                     guard let self, self.generation == generation else { return }
-                    self.output += delta
+                    pending += TextSafety.clean(delta)
+                    if ContinuousClock.now - shownAt >= RunSession.updateInterval {
+                        self.output += pending
+                        pending = ""
+                        shownAt = .now
+                    }
                 }
                 guard let self, self.generation == generation else { return }
-                self.output = self.output.trimmingCharacters(in: .whitespacesAndNewlines)
+                self.output = (self.output + pending).trimmingCharacters(in: .whitespacesAndNewlines)
                 self.phase = .done
             } catch {
                 guard let self, self.generation == generation, !(error is CancellationError) else { return }
@@ -84,5 +99,15 @@ final class RunSession: ObservableObject {
         task = nil
         generation += 1
         if phase == .running { phase = .idle }
+    }
+
+    /// Forgets the selected text and the answer: nothing of a run is kept once its panel is gone.
+    func clear() {
+        cancel()
+        command = nil
+        model = ""
+        source = ""
+        output = ""
+        phase = .idle
     }
 }

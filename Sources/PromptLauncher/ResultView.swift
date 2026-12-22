@@ -62,10 +62,9 @@ struct ResultView: View {
             // Until the first words arrive the selected text stands in, dimmed: the panel opens at its size.
             let waiting = session.phase == .running && session.output.isEmpty
             let text = waiting ? session.source : session.output
-            let shape = TextShape(of: text)
-            ResultText(text: ResultRenderer.render(text, shape: shape, fontSize: prefs.textSize,
-                                                   color: waiting ? .tertiaryLabelColor : .labelColor),
-                       unwrapped: shape == .preformatted, height: $textHeight)
+            // The stand-in is shown as it is: only an answer is rendered.
+            let shape: TextShape = waiting ? (TextShape.isPreformatted(text) ? .preformatted : .plain) : TextShape(of: text)
+            ResultText(content: .init(text: text, shape: shape, fontSize: prefs.textSize, dimmed: waiting), height: $textHeight)
                 .frame(height: min(max(textHeight, 22), maxTextHeight))
                 .padding(.vertical, 12)
         }
@@ -166,10 +165,25 @@ private struct FailureView: View {
 
 /// The result: selectable, scrolling once it is tall, and reporting the height its text needs.
 private struct ResultText: NSViewRepresentable {
-    var text: NSAttributedString
-    /// Box-drawn text is not wrapped: it scrolls sideways instead.
-    var unwrapped: Bool
+    /// What is shown. Rendering it is the expensive part, so it happens only when this changes.
+    struct Content: Equatable {
+        var text: String
+        var shape: TextShape
+        var fontSize: CGFloat
+        var dimmed: Bool
+    }
+
+    final class Coordinator {
+        var shown: Content?
+    }
+
+    var content: Content
     @Binding var height: CGFloat
+
+    /// Box-drawn text is not wrapped: it scrolls sideways instead.
+    private var unwrapped: Bool { content.shape == .preformatted }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
 
     private static let inset = NSSize(width: 16, height: 0)
 
@@ -210,8 +224,10 @@ private struct ResultText: NSViewRepresentable {
                                 height: .greatestFiniteMagnitude)
 
         // The view stays at the top while the text streams in: a translation is read from its first line.
-        if !textView.attributedString().isEqual(to: text) {
-            textView.textStorage?.setAttributedString(text)
+        if context.coordinator.shown != content {
+            context.coordinator.shown = content
+            textView.textStorage?.setAttributedString(ResultRenderer.render(
+                content.text, shape: content.shape, fontSize: content.fontSize, color: content.dimmed ? .tertiaryLabelColor : .labelColor))
         }
 
         layout.ensureLayout(for: container)

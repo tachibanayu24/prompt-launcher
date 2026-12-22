@@ -60,7 +60,7 @@ import Testing
     }
 
     @Test func everyDisplayRemembersItsOwnPlace() {
-        let defaults = UserDefaults(suiteName: "PromptLauncherTests-" + UUID().uuidString)!
+        let defaults = ScratchDefaults()
         let store = PanelPlacementStore(defaults: defaults)
         let builtIn = DisplayInfo(id: "built-in", frame: NSRect(x: 0, y: 0, width: 1440, height: 900), visibleFrame: area)
         let external = DisplayInfo(id: "external", frame: NSRect(x: 1440, y: 0, width: 2560, height: 1440),

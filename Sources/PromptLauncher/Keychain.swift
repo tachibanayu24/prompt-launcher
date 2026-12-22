@@ -20,19 +20,23 @@ enum Keychain {
         return String(data: data, encoding: .utf8)
     }
 
-    static func save(_ value: String) {
+    /// False when the keychain refused: the key is then not stored anywhere.
+    static func save(_ value: String) -> Bool {
         let data = Data(value.utf8)
-        let status = SecItemUpdate(query as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+        var status = SecItemUpdate(query as CFDictionary, [kSecValueData as String: data] as CFDictionary)
         if status == errSecItemNotFound {
             var add = query
             add[kSecValueData as String] = data
             add[kSecAttrLabel as String] = "Prompt Launcher"
-            SecItemAdd(add as CFDictionary, nil)
+            status = SecItemAdd(add as CFDictionary, nil)
         }
+        return status == errSecSuccess
     }
 
-    static func delete() {
-        SecItemDelete(query as CFDictionary)
+    /// False when the item is still there.
+    static func delete() -> Bool {
+        let status = SecItemDelete(query as CFDictionary)
+        return status == errSecSuccess || status == errSecItemNotFound
     }
 }
 
@@ -55,16 +59,19 @@ final class APIKeyStore: ObservableObject, @unchecked Sendable {
 
     var key: String? { lock.withLock { value } }
 
-    func set(_ key: String) {
+    /// False when the key could not be stored.
+    @discardableResult
+    func set(_ key: String) -> Bool {
         let key = key.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !key.isEmpty else { return }
-        Keychain.save(key)
+        guard !key.isEmpty, Keychain.save(key) else { return false }
         lock.withLock { value = key }
         hasKey = true
+        return true
     }
 
+    /// The key stays shown as saved while the keychain still holds it.
     func remove() {
-        Keychain.delete()
+        guard Keychain.delete() else { return }
         lock.withLock { value = nil }
         hasKey = false
     }

@@ -11,6 +11,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private var session: RunSession!
     private var panel: PanelController!
     private var settingsWindow: NSWindow?
+    /// Where the text in the panel was selected: the only place its result may be pasted.
+    private var origin: Selection.Origin?
+    /// Reading a selection takes a moment; a second press in that moment must not start a second read.
+    private var isReadingSelection = false
+    /// Between Return and the paste the run is kept, whatever closes the panel: a paste that can't happen
+    /// hands the result back.
+    private var isPasting = false
+    private var noSelectionNotice = 0
     private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
     private var cancellables = Set<AnyCancellable>()
 
@@ -90,15 +98,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             panel.show()
             return
         }
-        let app = NSWorkspace.shared.frontmostApplication
+        // Our own windows (Settings) hold nothing to work on.
+        guard let app = NSWorkspace.shared.frontmostApplication, app != .current, !isReadingSelection else { return }
+        isReadingSelection = true
         Task { [weak self] in
-            let text = await Selection.read(from: app)
+            let selection = await Selection.read(from: app)
             guard let self else { return }
-            if let text {
-                self.run(command, on: text)
-            } else {
+            self.isReadingSelection = false
+            guard let selection else {
                 self.showNoSelection(for: command)
+                return
             }
+            guard selection.text.count <= TextSafety.maxSelectionLength else {
+                self.session.fail(.message("The selection is too long: \(selection.text.count.formatted()) characters, and the limit is \(TextSafety.maxSelectionLength.formatted())."), command: command)
+                self.panel.show()
+                return
+            }
+            self.origin = selection.origin
+            self.run(command, on: selection.text)
         }
     }
 
@@ -106,8 +123,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private func showNoSelection(for command: PromptCommand) {
         session.fail(.noSelection, command: command)
         panel.show()
+        noSelectionNotice += 1
+        let notice = noSelectionNotice
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) { [weak self] in
-            guard let self, self.session.phase == .failed(.noSelection) else { return }
+            // Still this notice: a later one gets its own time.
+            guard let self, self.noSelectionNotice == notice, self.session.phase == .failed(.noSelection) else { return }
             self.closePanel()
         }
     }
@@ -121,26 +141,55 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         session.retry(defaultModel: prefs.effectiveModel)
     }
 
-    /// Return: the result goes where the selection was.
+    /// Return: the result goes where the selection was — once, and only there.
     private func replaceSelection() {
-        guard session.hasResult else { return }
+        guard session.hasResult, panel.isShown, !isPasting, let origin else { return }
         let text = session.output
-        panel.hide {
-            Task { await Selection.paste(text) }
+        isPasting = true
+        panel.hide { [weak self] in
+            Task {
+                let pasted = await Selection.paste(text, into: origin)
+                guard let self else { return }
+                self.isPasting = false
+                if pasted {
+                    self.forgetRun()
+                } else {
+                    // The keyboard has moved on: hand the result over instead of typing it somewhere else.
+                    self.copyToClipboard(text)
+                    self.panel.show()
+                    self.panel.showToast("Couldn’t paste there — copied instead")
+                }
+            }
         }
     }
 
     private func copyResult() {
-        guard session.hasResult else { return }
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(session.output, forType: .string)
+        guard session.hasResult, panel.isShown else { return }
+        let text = session.output
+        copyToClipboard(text)
         panel.showToast("Copied")
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.closePanel() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+            // Still the same result on screen: a new run in the meantime keeps its panel.
+            guard let self, self.session.output == text else { return }
+            self.closePanel()
+        }
+    }
+
+    private func copyToClipboard(_ text: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
     }
 
     private func closePanel() {
         session.cancel()
-        panel.hide()
+        panel.hide { [weak self] in self?.forgetRun() }
+    }
+
+    /// Nothing of a run outlives its panel: the selected text and the answer are dropped.
+    private func forgetRun() {
+        guard !panel.isShown, !isPasting else { return }
+        session.clear()
+        origin = nil
     }
 
     // MARK: Menus

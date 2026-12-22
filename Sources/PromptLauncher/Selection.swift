@@ -5,6 +5,13 @@ import Carbon.HIToolbox
 /// Reads the text selected in another app, and pastes a result over it.
 @MainActor
 enum Selection {
+    /// Where a selection was read: the result may only go back to the same place.
+    struct Origin {
+        let pid: pid_t
+        /// The element the text was selected in, for the apps that say (the others are only known by process).
+        let element: AXUIElement?
+    }
+
     static var isTrusted: Bool { AXIsProcessTrusted() }
 
     /// Puts up the system's "allow in Accessibility" dialog (once; later calls are silent).
@@ -19,35 +26,55 @@ enum Selection {
 
     /// The selection of `app`: asked through Accessibility, and — for the many apps that don't answer
     /// (terminals, Electron, some web views) — taken with ⌘C, leaving the clipboard as it was.
-    static func read(from app: NSRunningApplication?) async -> String? {
-        if let app, let text = accessibilitySelection(of: app), !text.isBlank { return text }
-        return await copySelection()
+    static func read(from app: NSRunningApplication) async -> (text: String, origin: Origin)? {
+        if let element = focusedElement(of: app), let text = selectedText(of: element), !text.isBlank {
+            return (text, Origin(pid: app.processIdentifier, element: element))
+        }
+        guard let text = await copySelection() else { return nil }
+        return (text, Origin(pid: app.processIdentifier, element: nil))
     }
 
-    /// Pastes `text` into the app that has the keyboard, then puts the clipboard back.
-    static func paste(_ text: String) async {
+    /// Pastes `text` over the selection it was made from, then puts the clipboard back. Returns false, having
+    /// touched nothing, when the keyboard is no longer where the selection was read (another app, another
+    /// field): a result must never land somewhere the user didn't choose.
+    static func paste(_ text: String, into origin: Origin) async -> Bool {
+        guard await waitForModifiersToClear(), isStillFocused(origin) else { return false }
         let pasteboard = NSPasteboard.general
         let saved = Snapshot(pasteboard)
-        pasteboard.clearContents()
-        pasteboard.setString(text, forType: .string)
-        await waitForModifiersToClear()
-        press(kVK_ANSI_V)
+        let mine = write(text, to: pasteboard)
+        press("v", fallback: kVK_ANSI_V)
         // Apps read the clipboard when the keystroke reaches them, not when it is posted.
-        try? await Task.sleep(for: .milliseconds(400))
-        saved.restore(to: pasteboard)
+        try? await Task.sleep(for: .milliseconds(600))
+        // Only if it is still ours: whatever the user copied meanwhile is theirs to keep.
+        if pasteboard.changeCount == mine { saved.restore(to: pasteboard) }
+        return true
     }
 
     // MARK: Accessibility
 
-    private static func accessibilitySelection(of app: NSRunningApplication) -> String? {
+    private static func focusedElement(of app: NSRunningApplication) -> AXUIElement? {
         let element = AXUIElementCreateApplication(app.processIdentifier)
         AXUIElementSetMessagingTimeout(element, 0.25)
         var focused: CFTypeRef?
         guard AXUIElementCopyAttributeValue(element, kAXFocusedUIElementAttribute as CFString, &focused) == .success,
               let focused, CFGetTypeID(focused) == AXUIElementGetTypeID() else { return nil }
+        let focusedElement = focused as! AXUIElement
+        // The timeout is per element: an app that hangs must not hang us with it.
+        AXUIElementSetMessagingTimeout(focusedElement, 0.25)
+        return focusedElement
+    }
+
+    private static func selectedText(of element: AXUIElement) -> String? {
         var selected: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(focused as! AXUIElement, kAXSelectedTextAttribute as CFString, &selected) == .success else { return nil }
+        guard AXUIElementCopyAttributeValue(element, kAXSelectedTextAttribute as CFString, &selected) == .success else { return nil }
         return selected as? String
+    }
+
+    private static func isStillFocused(_ origin: Origin) -> Bool {
+        guard let front = NSWorkspace.shared.frontmostApplication, front.processIdentifier == origin.pid else { return false }
+        guard let element = origin.element else { return true }
+        guard let now = focusedElement(of: front) else { return false }
+        return CFEqual(element, now)
     }
 
     // MARK: Clipboard
@@ -56,36 +83,74 @@ enum Selection {
         let pasteboard = NSPasteboard.general
         let saved = Snapshot(pasteboard)
         let before = pasteboard.changeCount
-        await waitForModifiersToClear()
-        press(kVK_ANSI_C)
-        var text: String?
-        for _ in 0..<25 {
+        guard await waitForModifiersToClear() else { return nil }
+        press("c", fallback: kVK_ANSI_C)
+        for _ in 0..<35 {
             try? await Task.sleep(for: .milliseconds(20))
-            if pasteboard.changeCount != before {
-                text = pasteboard.string(forType: .string)
-                break
-            }
+            guard pasteboard.changeCount != before else { continue }
+            let copied = pasteboard.changeCount
+            let text = pasteboard.string(forType: .string)
+            if pasteboard.changeCount == copied { saved.restore(to: pasteboard) }
+            guard let text, !text.isBlank else { return nil }
+            return text
         }
-        if pasteboard.changeCount != before { saved.restore(to: pasteboard) }
-        guard let text, !text.isBlank else { return nil }
-        return text
+        return nil
     }
 
-    /// The shortcut that summoned us is usually still held down, and would turn ⌘C into ⌘⇧C.
-    private static func waitForModifiersToClear() async {
+    /// Our own text on the clipboard, marked so clipboard managers and other devices leave it alone.
+    /// Returns the change count that identifies it.
+    private static func write(_ text: String, to pasteboard: NSPasteboard) -> Int {
+        pasteboard.prepareForNewContents(with: .currentHostOnly)
+        let item = NSPasteboardItem()
+        item.setString(text, forType: .string)
+        // nspasteboard.org: not something the user copied, and not to be kept.
+        item.setString("", forType: NSPasteboard.PasteboardType("org.nspasteboard.TransientType"))
+        item.setString("", forType: NSPasteboard.PasteboardType("org.nspasteboard.AutoGeneratedType"))
+        pasteboard.writeObjects([item])
+        return pasteboard.changeCount
+    }
+
+    /// The shortcut that summoned us is usually still held down, and would turn ⌘C into ⌘⇧C. False when the
+    /// keys are never let go: then no keystroke is sent at all.
+    private static func waitForModifiersToClear() async -> Bool {
         let unwanted: CGEventFlags = [.maskShift, .maskAlternate, .maskControl]
-        for _ in 0..<40 {
-            if CGEventSource.flagsState(.combinedSessionState).isDisjoint(with: unwanted) { return }
+        for _ in 0..<100 {
+            if CGEventSource.flagsState(.combinedSessionState).isDisjoint(with: unwanted) { return true }
             try? await Task.sleep(for: .milliseconds(10))
         }
+        return false
     }
 
-    private static func press(_ key: Int) {
+    /// ⌘ and the key that types `character` on the current keyboard layout: on Dvorak, C is not where the
+    /// ANSI layout has it.
+    private static func press(_ character: String, fallback: Int) {
+        let key = keyCode(typing: character) ?? CGKeyCode(fallback)
         let source = CGEventSource(stateID: .combinedSessionState)
         for down in [true, false] {
-            let event = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(key), keyDown: down)
+            let event = CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: down)
             event?.flags = .maskCommand
             event?.post(tap: .cghidEventTap)
+        }
+    }
+
+    static func keyCode(typing character: String) -> CGKeyCode? {
+        guard let source = TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue(),
+              let property = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData) else { return nil }
+        let data = Unmanaged<CFData>.fromOpaque(property).takeUnretainedValue() as Data
+        return data.withUnsafeBytes { bytes -> CGKeyCode? in
+            guard let layout = bytes.bindMemory(to: UCKeyboardLayout.self).baseAddress else { return nil }
+            // With ⌘ held, as the app will see it (some layouts type Latin letters only then).
+            let command = UInt32(cmdKey >> 8) & 0xFF
+            for code in UInt16(0)..<UInt16(127) {
+                var deadKeys: UInt32 = 0
+                var length = 0
+                var characters = [UniChar](repeating: 0, count: 4)
+                guard UCKeyTranslate(layout, code, UInt16(kUCKeyActionDown), command, UInt32(LMGetKbdType()),
+                                     OptionBits(kUCKeyTranslateNoDeadKeysBit), &deadKeys, characters.count, &length, &characters) == noErr,
+                      length == 1, String(utf16CodeUnits: characters, count: 1).lowercased() == character else { continue }
+                return code
+            }
+            return nil
         }
     }
 

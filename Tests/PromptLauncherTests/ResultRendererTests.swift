@@ -2,7 +2,8 @@ import AppKit
 import Testing
 @testable import PromptLauncher
 
-@Suite struct ResultRendererTests {
+/// On the main thread, where the panel renders: AppKit's fonts are not to be asked from several threads at once.
+@MainActor @Suite struct ResultRendererTests {
     func render(_ markdown: String) -> NSAttributedString {
         MarkdownRenderer(fontSize: 14).render(markdown)
     }
@@ -40,7 +41,52 @@ import Testing
         #expect(TextShape(of: text) == .markdown)
     }
 
+    @Test func noTextMakesTheCheckSlow() {
+        let clock = ContinuousClock()
+        let hostile = [String(repeating: "\n", count: 20_000), String(repeating: "|", count: 20_000),
+                       String(repeating: "[", count: 20_000), String(repeating: " ", count: 20_000) + "x",
+                       String(repeating: "* ", count: 10_000)]
+        let elapsed = clock.measure { for text in hostile { _ = TextShape(of: text) } }
+        #expect(elapsed < .milliseconds(500))
+    }
+
     // MARK: Markdown
+
+    @Test func anEmptyCellKeepsItsColumn() {
+        let rendered = render("| a | b | c |\n|---|---|---|\n|  | x | z |\n| p |  |  |")
+        var cells: [String] = []
+        let text = rendered.string as NSString
+        text.enumerateSubstrings(in: NSRange(location: 0, length: text.length), options: .byParagraphs) { paragraph, range, _, _ in
+            let style = rendered.attribute(.paragraphStyle, at: range.location == text.length ? range.location - 1 : range.location, effectiveRange: nil) as? NSParagraphStyle
+            guard let block = style?.textBlocks.compactMap({ $0 as? NSTextTableBlock }).first else { return }
+            cells.append("\(block.startingRow):\(block.startingColumn):\(paragraph ?? "")")
+        }
+        #expect(cells == ["0:0:a", "0:1:b", "0:2:c", "1:0:", "1:1:x", "1:2:z", "2:0:p", "2:1:", "2:2:"])
+    }
+
+    @Test func whatRenderingWouldLoseIsShownAsWritten() {
+        // Both sides of a diff would become bullets.
+        #expect(TextShape(of: "- const a = 1\n+ const a = 2") == .plain)
+        // A link definition would vanish, and still be pasted.
+        #expect(TextShape(of: "See [the docs][x].\n\n[x]: https://example.com \"hidden\"") == .plain)
+        // Indented output with a backtick in it would lose its indentation.
+        #expect(TextShape(of: "error: no such command `foo`\n    at main.swift:3\n    at start") == .plain)
+        #expect(TextShape(of: "Keep `code` as is.") == .markdown)
+        #expect(TextShape(of: "- one\n  - nested `two`") == .markdown)
+    }
+
+    @Test func onlyWebLinksCanBeClicked() {
+        let rendered = render("[site](https://example.com/a) [app](file:///Applications/Calculator.app) [share](smb://evil.example/x) "
+                              + "[js](javascript:alert(1)) [pane](x-apple.systempreferences:com.apple.preference.security) [mail](mailto:a@example.com)")
+        let site: URL? = attribute(.link, of: "site", in: rendered)
+        #expect(site?.absoluteString == "https://example.com/a")
+        let tip: String? = attribute(.toolTip, of: "site", in: rendered)
+        #expect(tip == "https://example.com/a")
+        for text in ["app", "share", "js", "pane", "mail"] {
+            let link: URL? = attribute(.link, of: text, in: rendered)
+            #expect(link == nil, "\(text) must not be clickable")
+        }
+    }
 
     @Test func syntaxIsGoneFromTheText() {
         let rendered = render("# Title\n\nSome **bold**, `code` and a [link](https://example.com).")

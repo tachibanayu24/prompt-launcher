@@ -60,6 +60,9 @@ final class PanelController: NSObject {
     private let placements = PanelPlacementStore()
     /// Where the panel hangs on the display it is on: its top edge stays put while it grows with the text.
     private var placement = PanelPlacement(centerOffset: 0, topMargin: 0)
+    /// The visible frame of the display the panel is on, which `placement` is measured in.
+    private var area = NSRect.zero
+    private var isDragging = false
 
     private let cornerRadius: CGFloat = 22
     private var width: CGFloat = 680
@@ -175,6 +178,10 @@ final class PanelController: NSObject {
     // MARK: Keys
 
     private func handleKeyDown(_ event: NSEvent) -> Bool {
+        // While it fades out the panel takes no more keys; and a held Return acts once, not once per repeat.
+        guard isShown else { return true }
+        let isReturn = Int(event.keyCode) == kVK_Return || Int(event.keyCode) == kVK_ANSI_KeypadEnter
+        if event.isARepeat, isReturn { return true }
         let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
         switch (Int(event.keyCode), modifiers) {
         case (kVK_Return, []), (kVK_ANSI_KeypadEnter, []):
@@ -183,13 +190,13 @@ final class PanelController: NSObject {
         case (kVK_Escape, []):
             actions.close()
             return true
-        case (kVK_ANSI_C, [.command]):
+        default:
+            // By the letter, not the key: C sits elsewhere on other layouts.
+            guard modifiers == [.command], event.charactersIgnoringModifiers?.lowercased() == "c" else { return false }
             // With part of the result selected, ⌘C copies that part, as anywhere else.
             if let text = panel.firstResponder as? NSTextView, text.selectedRange().length > 0 { return false }
             actions.copy()
             return true
-        default:
-            return false
         }
     }
 
@@ -206,6 +213,7 @@ final class PanelController: NSObject {
             return
         }
         placement = PanelPlacementStore.resolve(placements.saved, on: screen.displayInfo)
+        area = vf
         width = TextShape.isPreformatted(session.source) ? preformattedWidth : 680
         isShown = true
         if NSApp.isHidden { NSApp.unhideWithoutActivation() }
@@ -253,8 +261,7 @@ final class PanelController: NSObject {
     }
 
     private func frame(on visible: NSRect? = nil) -> NSRect {
-        let area = visible ?? panel.screen?.visibleFrame ?? NSScreen.main?.visibleFrame ?? .zero
-        return placement.frame(for: NSSize(width: width, height: contentHeight), in: area)
+        placement.frame(for: NSSize(width: width, height: contentHeight), in: visible ?? area)
     }
 
     private func pointerScreen() -> NSScreen {
@@ -266,8 +273,11 @@ final class PanelController: NSObject {
     /// screen edges (⌘ = no snap). Where it is dropped is where it comes up next on that display.
     private func drag(with event: NSEvent) {
         let grab = NSEvent.mouseLocation
-        let origin = panel.frame.origin
+        // The top-left corner is what the pointer holds: the text may still be growing downwards.
+        let corner = NSPoint(x: panel.frame.minX, y: panel.frame.maxY)
         var moved = false
+        isDragging = true
+        defer { isDragging = false }
         while let next = panel.nextEvent(matching: [.leftMouseDragged, .leftMouseUp]), next.type != .leftMouseUp {
             // Closed under the pointer (Esc, a shortcut): the drag is over.
             guard isShown else { return }
@@ -275,13 +285,16 @@ final class PanelController: NSObject {
             let dx = mouse.x - grab.x, dy = mouse.y - grab.y
             guard moved || abs(dx) > 2 || abs(dy) > 2 else { continue }
             moved = true
-            let frame = NSRect(origin: NSPoint(x: origin.x + dx, y: origin.y + dy), size: panel.frame.size)
+            let size = panel.frame.size
+            let frame = NSRect(x: corner.x + dx, y: corner.y + dy - size.height, width: size.width, height: size.height)
             panel.setFrameOrigin(PanelPlacement.dragged(frame, in: pointerScreen().visibleFrame,
                                                         snapping: !next.modifierFlags.contains(.command)).origin)
         }
         guard moved, isShown else { return }
+        // From here on the panel belongs to the display it was dropped on.
         let screen = pointerScreen()
-        placement = PanelPlacement(frame: panel.frame, in: screen.visibleFrame)
+        area = screen.visibleFrame
+        placement = PanelPlacement(frame: panel.frame, in: area)
         placements.save(placement, on: screen.displayInfo)
     }
 
@@ -289,6 +302,12 @@ final class PanelController: NSObject {
         guard abs(height - contentHeight) > 0.5 else { return }
         contentHeight = height
         guard isShown else { return }
+        guard !isDragging else {
+            // Under the pointer the panel grows from its top edge, wherever that is being held.
+            let current = panel.frame
+            panel.setFrame(NSRect(x: current.minX, y: current.maxY - height, width: current.width, height: height), display: true)
+            return
+        }
         panel.setFrame(frame(), display: true)
     }
 

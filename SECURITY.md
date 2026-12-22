@@ -4,9 +4,26 @@ Please report vulnerabilities privately through [GitHub's security advisories](h
 
 ## What the app handles
 
-- Your Gemini API key, stored in the login keychain and sent only to Google, in a request header.
-- The text you select when you run a command. It is sent to the Gemini API with the command's prompt and kept in memory until the panel closes; nothing is written to disk.
-- Your clipboard, briefly: apps that don't expose their selection are sent `⌘C`, and `Return` pastes with `⌘V`. What was on the clipboard before is put back.
-- The Accessibility permission, used only to read the selected text of the frontmost app and to send those two keystrokes.
+- **Your Gemini API key.** Stored in the login keychain and sent only to Google, in a request header. It is not written to preferences, logs or caches.
+- **The text you select.** Sent to the Gemini API with the command's prompt, kept in memory while the panel is open and dropped when it closes. Requests go through a session with no cache, cookies or credential store, so neither the text nor the answer is written to disk. Selections over 20,000 characters are refused.
+- **Your clipboard, briefly.** Apps that don't expose their selection are sent `⌘C`, and `Return` pastes with `⌘V`. What was on the clipboard before is put back, unless you copied something else in the meantime — then yours is kept. The text the app places there is marked transient and local, which clipboard managers and Universal Clipboard are asked to respect.
+- **The Accessibility permission.** Used to read the selected text of the frontmost app, to check that the keyboard is still where the text was selected, and to send those two keystrokes.
 
 The only network traffic is to `generativelanguage.googleapis.com`. Google's handling of what you send depends on your API plan; see the [Gemini API terms](https://ai.google.dev/gemini-api/terms).
+
+## What the selected text can and cannot do
+
+Selected text is untrusted: a web page or a log can contain text written to steer the model.
+
+- It is fenced in a tag that changes every run and the model is told to treat it as data. That makes obeying it unlikely, not impossible: **read a result before you press `Return`**, as you would read anything you paste.
+- The answer is stripped of control characters and bidirectional overrides before it is shown or pasted, so it cannot carry terminal escape sequences or text that reads differently from what it is.
+- Only `http` and `https` links are clickable, and hovering shows where one goes. Nothing is fetched or opened on its own.
+- `Return` pastes only into the app, and where the app says so the field, the text was selected in. If the keyboard has moved, the result is copied instead.
+- An answer that Gemini cut short (length limit, safety filter) is reported as an error rather than offered for pasting.
+
+## Known limits
+
+- With nothing selected, some editors copy the whole line on `⌘C`; that line is then what is sent.
+- An app that takes longer than about half a second to answer `⌘C` or `⌘V` can leave the clipboard holding the selection or the result.
+- Builds are ad-hoc signed with the hardened runtime. Anything running as you can still read your keychain after you approve it, as with any app.
+- The model reports a setting it doesn't support with an error; the app then retries with another setting, so the first run on a new model may send the text more than once.

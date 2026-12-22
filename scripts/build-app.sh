@@ -56,8 +56,9 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 
-# Ad-hoc signature (the app embeds no frameworks).
-codesign --force --sign - "$APP" >/dev/null
+# Ad-hoc signature (the app embeds no frameworks), with the hardened runtime: no other process may load its
+# code into the app and borrow the Accessibility permission or the keychain item.
+codesign --force --options runtime --sign - "$APP" >/dev/null
 codesign --verify --strict "$APP"
 echo "Built $APP"
 

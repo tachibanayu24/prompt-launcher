@@ -21,7 +21,7 @@
 ## Features
 
 - **One keystroke.** Select text in any app and press `⌘⇧J` for Japanese or `⌘⇧E` for English. The answer streams into a panel in the middle of the screen, a second or so later.
-- **Give it back.** `Return` pastes the result over the selection, `⌘C` copies it, `Esc` closes. Your clipboard is put back afterwards.
+- **Give it back.** `Return` pastes the result over the selection, `⌘C` copies it, `Esc` closes. Your clipboard is put back afterwards, and the result only goes where the text was selected.
 - **Reads what you actually select.** Hard-wrapped terminal output is joined into sentences, logs keep their lines, and code, paths and URLs are left alone. Text that looks like an instruction is translated, not obeyed.
 - **Rendered, not dumped.** Markdown comes out as headings, lists, code blocks and real tables. Box-drawn terminal tables stay monospaced and aligned.
 - **Your own commands.** A command is a name, a prompt and a shortcut. Add "Fix grammar" or "Summarize" in Settings; each can use its own model.
@@ -38,7 +38,7 @@
 
 ## Install
 
-Requires macOS 26 (Tahoe) or later, and Xcode 26 (Swift 6.2) to build.
+Requires a Mac with Apple silicon, macOS 26 (Tahoe) or later, and Xcode 26 (Swift 6.2) to build.
 
 ```sh
 git clone https://github.com/tachibanayu24/prompt-launcher.git
@@ -92,7 +92,7 @@ Thinking is turned down to the lowest setting each model accepts, since a short 
 
 - **Selection.** The focused element of the frontmost app is asked for its selected text through the Accessibility API. Apps that don't answer (terminals, Electron apps) get a `⌘C`, and the clipboard is restored.
 - **Panel.** A non-activating panel takes the keyboard without activating the app, like Spotlight, so the app you selected text in stays in front and can take the result back.
-- **Gemini.** One streaming `generateContent` request per run, straight to `generativelanguage.googleapis.com`.
+- **Gemini.** A streaming `generateContent` request per run, straight to `generativelanguage.googleapis.com`, through a session that keeps no cache.
 
 ```
 Sources/PromptLauncher/
@@ -106,6 +106,7 @@ Sources/PromptLauncher/
   ResultView.swift       the panel's content
   ResultRenderer.swift   plain, preformatted and Markdown rendering
   SettingsView.swift     settings
+  TextSafety.swift       limits and cleaning for text from outside
 ```
 
 ## Development

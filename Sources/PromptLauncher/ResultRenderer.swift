@@ -25,18 +25,31 @@ enum TextShape: Equatable {
 
     /// Plain prose is left alone: only text that uses Markdown's own syntax is rendered as Markdown.
     static func looksLikeMarkdown(_ text: String) -> Bool {
-        markdownSigns.contains { text.range(of: $0, options: .regularExpression) != nil }
+        func has(_ pattern: String, in text: String) -> Bool { text.range(of: pattern, options: .regularExpression) != nil }
+        // What rendering would drop or merge is shown as written, since it is pasted as written: link
+        // definitions vanish from rendered Markdown, and the two sides of a diff both become bullets.
+        if has(#"(?m)^ {0,3}\[[^\]\n]{1,200}\]:[ \t]"#, in: text) { return false }
+        if has(#"(?m)^\+[^+\n]"#, in: text), has(#"(?m)^-[^-\n]"#, in: text) { return false }
+        // Beyond that the start of a text tells; reading all of a long one would only cost time.
+        let head = String(text.prefix(4000))
+        if blockSigns.contains(where: { has($0, in: head) }) { return true }
+        // Emphasis, code and links alone make Markdown only of text with no indentation to lose (a log, say).
+        return !has(#"(?m)^(\t| {2,})\S"#, in: head) && inlineSigns.contains { has($0, in: head) }
     }
 
-    private static let markdownSigns = [
-        #"(?m)^ {0,3}#{1,6} +\S"#,                    // heading
-        #"(?m)^ {0,3}(```|~~~)"#,                     // fenced code
-        #"(?m)^\s*([-*+]|\d{1,3}[.)]) +\S"#,          // list item
-        #"(?m)^ {0,3}> ?\S"#,                         // quote
-        #"(?m)^.*\|.*\n *\|? *:?-{3,}:? *(\|.*)?$"#,  // table header and its rule
-        #"\*\*[^*\n]+\*\*"#,                          // bold
-        #"`[^`\n]+`"#,                                // inline code
-        #"\[[^\]\n]+\]\([^)\s]+\)"#,                  // link
+    /// Every pattern stays on one line or two and repeats over bounded runs: no input may make them slow.
+    private static let blockSigns = [
+        #"(?m)^ {0,3}#{1,6} +\S"#,                                       // heading
+        #"(?m)^ {0,3}(```|~~~)"#,                                        // fenced code
+        #"(?m)^[ \t]{0,12}([-*+]|\d{1,3}[.)]) +\S"#,                     // list item
+        #"(?m)^ {0,3}> ?\S"#,                                            // quote
+        #"(?m)^[^\n|]{0,200}\|[^\n]*\n[ \t]{0,8}\|?[ \t]{0,8}:?-{3,}"#,   // table header and its rule
+    ]
+
+    private static let inlineSigns = [
+        #"\*\*[^*\n]{1,200}\*\*"#,                                       // bold
+        #"`[^`\n]{1,200}`"#,                                             // inline code
+        #"\[[^\]\n]{1,200}\]\([^)\s]{1,500}\)"#,                         // link
     ]
 }
 
@@ -97,16 +110,90 @@ struct MarkdownRenderer {
         let out = NSMutableAttributedString()
         var context = Context()
         var previousStandalone: Int?
+        // The parser has nothing for an empty table cell; without one of its own the rest of its row would
+        // slide a column to the left.
+        var lastCell: TableCell?
+        func closeRow() {
+            guard let last = lastCell else { return }
+            for column in (last.column + 1)..<max(last.column + 1, last.columns.count) {
+                appendEmptyCell(TableCell(identity: last.identity, columns: last.columns, row: last.row, column: column, header: last.header), to: out, &context)
+            }
+            lastCell = nil
+        }
         for (index, block) in blocks.enumerated() {
             let kinds = block.intent?.components ?? []
             let isLast = index == blocks.count - 1
+            let cell = MarkdownRenderer.tableCell(of: kinds)
+            let sameRow = cell != nil && cell?.identity == lastCell?.identity && cell?.row == lastCell?.row
+            if !sameRow { closeRow() }
             // Code, tables, quotes and rules stand apart from the text around them — and from each other.
             let standalone = MarkdownRenderer.standaloneIdentity(of: kinds)
             if out.length > 0, standalone != previousStandalone { out.append(MarkdownRenderer.gap) }
             previousStandalone = standalone
+            if let cell {
+                let start = sameRow ? (lastCell?.column ?? -1) + 1 : 0
+                for column in start..<max(start, cell.column) {
+                    appendEmptyCell(TableCell(identity: cell.identity, columns: cell.columns, row: cell.row, column: column, header: cell.header), to: out, &context)
+                }
+                lastCell = cell
+            }
             append(block.runs, in: parsed, kinds: kinds, isLast: isLast, to: out, &context)
         }
+        closeRow()
         return out
+    }
+
+    /// Where a block sits in a table.
+    private struct TableCell {
+        var identity: Int
+        var columns: [PresentationIntent.TableColumn]
+        var row: Int
+        var column: Int
+        var header: Bool
+    }
+
+    private static func tableCell(of kinds: [PresentationIntent.IntentType]) -> TableCell? {
+        var column: Int?
+        var row = 0
+        var header = false
+        var table: (identity: Int, columns: [PresentationIntent.TableColumn])?
+        for component in kinds {
+            switch component.kind {
+            case .tableCell(let index): column = index
+            case .tableHeaderRow: header = true
+            case .tableRow(let index): row = index
+            case .table(let columns): table = (component.identity, columns)
+            default: break
+            }
+        }
+        guard let column, let table else { return nil }
+        return TableCell(identity: table.identity, columns: table.columns, row: header ? 0 : row, column: column, header: header)
+    }
+
+    private func tableBlock(for cell: TableCell, _ context: inout Context) -> NSTextTableBlock {
+        let textTable = context.tables[cell.identity] ?? {
+            let textTable = NSTextTable()
+            textTable.numberOfColumns = cell.columns.count
+            textTable.layoutAlgorithm = .automaticLayoutAlgorithm
+            textTable.collapsesBorders = true
+            textTable.hidesEmptyCells = false
+            context.tables[cell.identity] = textTable
+            return textTable
+        }()
+        let block = NSTextTableBlock(table: textTable, startingRow: cell.row, rowSpan: 1, startingColumn: cell.column, columnSpan: 1)
+        block.setWidth(0.5, type: .absoluteValueType, for: .border)
+        block.setBorderColor(MarkdownRenderer.rule)
+        block.setWidth(5, type: .absoluteValueType, for: .padding)
+        block.setWidth(9, type: .absoluteValueType, for: .padding, edge: .minX)
+        block.setWidth(9, type: .absoluteValueType, for: .padding, edge: .maxX)
+        if cell.header { block.backgroundColor = MarkdownRenderer.codeBackground }
+        return block
+    }
+
+    private func appendEmptyCell(_ cell: TableCell, to out: NSMutableAttributedString, _ context: inout Context) {
+        let style = ResultRenderer.prose()
+        style.textBlocks = [tableBlock(for: cell, &context)]
+        out.append(NSAttributedString(string: "\n", attributes: [.font: NSFont.systemFont(ofSize: fontSize), .paragraphStyle: style]))
     }
 
     /// What carries over from block to block.
@@ -148,13 +235,9 @@ struct MarkdownRenderer {
         var codeBlock = false
         var isRule = false
         var items: [(identity: Int, ordinal: Int, ordered: Bool)] = []
-        var cell: (column: Int, row: Int, header: Bool)?
-        var table: (identity: Int, columns: [PresentationIntent.TableColumn])?
+        let cell = MarkdownRenderer.tableCell(of: kinds)
         var quoteIDs: [Int] = []
         var pendingItem: (identity: Int, ordinal: Int)?
-        var row = 0
-        var isHeaderRow = false
-        var column = 0
 
         // Innermost first.
         for component in kinds {
@@ -173,14 +256,9 @@ struct MarkdownRenderer {
                     pendingItem = nil
                 }
             case .blockQuote: quoteIDs.append(component.identity)
-            case .tableCell(let index): column = index; cell = (index, 0, false)
-            case .tableHeaderRow: isHeaderRow = true
-            case .tableRow(let index): row = index
-            case .table(let columns): table = (component.identity, columns)
             default: break
             }
         }
-        if cell != nil { cell = (column, isHeaderRow ? 0 : row, isHeaderRow) }
 
         let style = ResultRenderer.prose(spacing: 8)
         var textBlocks: [NSTextBlock] = []
@@ -236,27 +314,11 @@ struct MarkdownRenderer {
             return
         }
 
-        if let table, let cell {
-            let textTable = context.tables[table.identity] ?? {
-                let textTable = NSTextTable()
-                textTable.numberOfColumns = table.columns.count
-                textTable.layoutAlgorithm = .automaticLayoutAlgorithm
-                textTable.collapsesBorders = true
-                textTable.hidesEmptyCells = false
-                context.tables[table.identity] = textTable
-                return textTable
-            }()
-            let block = NSTextTableBlock(table: textTable, startingRow: cell.row, rowSpan: 1, startingColumn: cell.column, columnSpan: 1)
-            block.setWidth(0.5, type: .absoluteValueType, for: .border)
-            block.setBorderColor(MarkdownRenderer.rule)
-            block.setWidth(5, type: .absoluteValueType, for: .padding)
-            block.setWidth(9, type: .absoluteValueType, for: .padding, edge: .minX)
-            block.setWidth(9, type: .absoluteValueType, for: .padding, edge: .maxX)
-            if cell.header { block.backgroundColor = MarkdownRenderer.codeBackground }
-            textBlocks.append(block)
+        if let cell {
+            textBlocks.append(tableBlock(for: cell, &context))
             style.paragraphSpacing = 0
-            if cell.column < table.columns.count {
-                switch table.columns[cell.column].alignment {
+            if cell.column < cell.columns.count {
+                switch cell.columns[cell.column].alignment {
                 case .center: style.alignment = .center
                 case .right: style.alignment = .right
                 default: style.alignment = .left
@@ -346,14 +408,23 @@ struct MarkdownRenderer {
             attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
             attributes[.foregroundColor] = color.blended(withFraction: 0.4, of: .clear) ?? color
         }
-        if let link = run.link {
+        // Only web links can be clicked, and each says where it goes: the text of a link is no promise.
+        if let link = run.link, MarkdownRenderer.isOpenable(link) {
             attributes[.link] = link
+            attributes[.toolTip] = link.absoluteString
         }
         attributes[.font] = font
         return NSAttributedString(string: text, attributes: attributes)
     }
 
     static var codeBlockBackground: NSColor { codeBackground }
+
+    /// Text from a model or a web page may point anywhere — at a local app, a file share, a settings pane.
+    /// Clicking opens web pages only.
+    static func isOpenable(_ url: URL) -> Bool {
+        guard let scheme = url.scheme?.lowercased(), url.host?.isEmpty == false else { return false }
+        return scheme == "https" || scheme == "http"
+    }
 }
 
 /// A code block's background: one rounded rectangle behind all of its lines.

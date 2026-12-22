@@ -7,12 +7,14 @@ Thanks for your interest! Issues and pull requests are welcome.
 - macOS 26 and Xcode 26 (Swift 6.2).
 - `swift build` compiles, and `swift test` runs the tests against a scripted stand-in for the Gemini API.
 - `./scripts/build-app.sh --dev` builds a separate **Prompt Launcher Dev.app** with its own bundle id, settings and API key. It registers no shortcuts and never takes the keyboard, so testing doesn't get in the way of your real setup.
-- The dev app is driven with notifications instead of a selection. Start it with a key in the environment, then run a command on any text:
+- The dev app is driven with notifications instead of a selection. Start it with a key in the environment (read from the keychain here, so it stays out of your shell history), then run a command on any text:
   ```sh
   ./scripts/build-app.sh --dev
-  PROMPT_LAUNCHER_API_KEY=… "build/Prompt Launcher Dev.app/Contents/MacOS/PromptLauncher" &
+  PROMPT_LAUNCHER_API_KEY="$(security find-generic-password -s com.tachibanayu24.PromptLauncher -a gemini -w)" "build/Prompt Launcher Dev.app/Contents/MacOS/PromptLauncher" &
   osascript -l JavaScript -e 'ObjC.import("Foundation"); $.NSDistributedNotificationCenter.defaultCenter.postNotificationNameObjectUserInfoDeliverImmediately("PromptLauncherDev.run", "translate-ja\nHello, world.", $(), true)'
   ```
+  Any local process can post these, which is why only the dev build listens.
+
   `PromptLauncherDev.fail` (object: `missingKey`, `noSelection`, `needsAccessibility` or a message), `.copy`, `.close` and `.settings` work the same way.
 
 ## Before opening a pull request

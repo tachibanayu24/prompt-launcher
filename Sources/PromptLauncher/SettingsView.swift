@@ -9,6 +9,7 @@ struct SettingsView: View {
     @ObservedObject var keys = APIKeyStore.shared
     @ObservedObject var store: CommandStore
     @State private var newKey = ""
+    @State private var keySaveFailed = false
     @State private var editing: PromptCommand?
     @State private var isTrusted = Selection.isTrusted
 
@@ -36,6 +37,11 @@ struct SettingsView: View {
                                 .disabled(newKey.isBlank)
                         }
                     }
+                    if keySaveFailed {
+                        Text("The keychain didn’t take the key. Unlock it and try again.")
+                            .font(.callout)
+                            .foregroundStyle(.red)
+                    }
                     Link("Get a key from Google AI Studio", destination: URL(string: "https://aistudio.google.com/apikey")!)
                         .font(.callout)
                 }
@@ -53,7 +59,7 @@ struct SettingsView: View {
                 }
                 HStack {
                     Spacer()
-                    Button("Add Command") { editing = store.add() }
+                    Button("Add Command") { editing = CommandStore.draft() }
                 }
             }
 
@@ -97,11 +103,13 @@ struct SettingsView: View {
         }
         .formStyle(.grouped)
         .frame(width: 500)
+        // As tall as its content, up to what a display shows; past that the form scrolls.
+        .frame(maxHeight: max(420, (NSScreen.main?.visibleFrame.height ?? 800) - 80))
         .fixedSize()
         .onReceive(trustPoll) { _ in isTrusted = Selection.isTrusted }
         .sheet(item: $editing) { command in
-            CommandEditor(command: command, defaultModel: prefs.effectiveModel) { edited in
-                if let index = store.commands.firstIndex(where: { $0.id == edited.id }) { store.commands[index] = edited }
+            CommandEditor(command: command, isNew: store.command(id: command.id) == nil, defaultModel: prefs.effectiveModel) { edited in
+                store.save(edited)
             } onDelete: {
                 KeyboardShortcuts.reset(command.shortcutName)
                 store.remove(id: command.id)
@@ -110,18 +118,20 @@ struct SettingsView: View {
     }
 
     private func saveKey() {
-        keys.set(newKey)
-        newKey = ""
+        keySaveFailed = !keys.set(newKey)
+        if !keySaveFailed { newKey = "" }
     }
 }
 
 /// Name, prompt and model of one command.
 private struct CommandEditor: View {
     @State var command: PromptCommand
+    var isNew: Bool
     var defaultModel: String
     var onSave: (PromptCommand) -> Void
     var onDelete: () -> Void
     @Environment(\.dismiss) private var dismiss
+    @State private var confirmingDelete = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -141,9 +151,14 @@ private struct CommandEditor: View {
             TextField("Model", text: $command.model, prompt: Text(defaultModel))
                 .textFieldStyle(.roundedBorder)
             HStack {
-                Button("Delete", role: .destructive) {
-                    onDelete()
-                    dismiss()
+                if !isNew {
+                    Button("Delete", role: .destructive) { confirmingDelete = true }
+                        .confirmationDialog("Delete “\(command.name)”?", isPresented: $confirmingDelete) {
+                            Button("Delete", role: .destructive) {
+                                onDelete()
+                                dismiss()
+                            }
+                        }
                 }
                 Spacer()
                 Button("Cancel", role: .cancel) { dismiss() }
