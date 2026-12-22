@@ -1,0 +1,117 @@
+<p align="center">
+  <img src="docs/icon.png" width="128" height="128" alt="">
+</p>
+
+<h1 align="center">Prompt Launcher</h1>
+
+<p align="center">
+  <strong>Select text anywhere, press a shortcut, read the answer.</strong><br>
+  Translation and your own prompts on the Mac, with your own Gemini API key.
+</p>
+
+<p align="center">
+  <a href="https://github.com/tachibanayu24/prompt-launcher/actions/workflows/build.yml"><img src="https://github.com/tachibanayu24/prompt-launcher/actions/workflows/build.yml/badge.svg" alt="Build"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT"></a>
+  <img src="https://img.shields.io/badge/macOS-26%2B-black" alt="macOS 26+">
+  <img src="https://img.shields.io/badge/Swift-6.2-F05138" alt="Swift 6.2">
+</p>
+
+<p align="center"><img src="docs/screenshot.png" width="680" alt="A sentence translated to Japanese in the panel"></p>
+
+## Features
+
+- **One keystroke.** Select text in any app and press `⌘⇧J` for Japanese or `⌘⇧E` for English. The answer streams into a panel in the middle of the screen, usually within a second.
+- **Give it back.** `Return` pastes the result over the selection, `⌘C` copies it, `Esc` closes. Your clipboard is put back afterwards.
+- **Reads what you actually select.** Hard-wrapped terminal output is joined into sentences, logs keep their lines, and code, paths and URLs are left alone. Text that looks like an instruction is translated, not obeyed.
+- **Rendered, not dumped.** Markdown comes out as headings, lists, code blocks and real tables. Box-drawn terminal tables stay monospaced and aligned.
+- **Your own commands.** A command is a name, a prompt and a shortcut. Add "Fix grammar" or "Summarize" in Settings; each can use its own model.
+- **Where you want it.** Drag the panel by its header; every display remembers its own spot.
+- **Liquid Glass**, in light and dark, from crystal clear to tinted.
+- **Your key, your data.** It talks to the Gemini API directly. There's no server in between, no account and no telemetry.
+
+<p align="center">
+  <img src="docs/markdown.png" width="520" alt="Markdown rendered in the panel: a heading, a list, a quote, a code block and a table">
+</p>
+<p align="center">
+  <img src="docs/table.png" width="760" alt="A box-drawn terminal table, translated and still aligned">
+</p>
+
+## Install
+
+Requires macOS 26 (Tahoe) or later, and Xcode 26 (Swift 6.2) to build.
+
+```sh
+git clone https://github.com/tachibanayu24/prompt-launcher.git
+cd prompt-launcher
+./scripts/build-app.sh --install   # builds, copies to /Applications and launches
+```
+
+The app lives in the menu bar, with no Dock icon. It is ad-hoc signed, so build it on the Mac that runs it.
+
+## Set up
+
+1. **API key.** Settings opens on first launch. Paste a key from [Google AI Studio](https://aistudio.google.com/apikey); it is stored in your login keychain.
+2. **Accessibility.** The first time you run a command, macOS asks to allow Prompt Launcher in *System Settings → Privacy & Security → Accessibility*. It needs this to read the selected text and to paste the result.
+
+Rebuilding the app changes its ad-hoc signature, so macOS asks for both again: allow the keychain prompt, and in Accessibility remove the old entry and add the new one.
+
+## Usage
+
+| | |
+|---|---|
+| `⌘⇧J` / `⌘⇧E` (configurable) | Translate the selection to Japanese / English |
+| The other shortcut, while the panel is open | Run that command on the same text |
+| `Return` | Replace the selection with the result |
+| `⌘C` | Copy the result and close; with part of it selected, copy just that part |
+| `⌘R` | Run it again |
+| `Esc`, or a click anywhere else | Close |
+| Drag the header | Move; snaps to the center and the screen edges, hold `⌘` to turn snapping off |
+| `⌘+` / `⌘-` / `⌘0` | Text size |
+
+The menu bar icon lists the commands too, and opens Settings.
+
+If another app already uses a shortcut (Raycast, for one), whichever registered it first wins: clear it there, or record a different one in Settings.
+
+### Commands
+
+Each command in *Settings → Commands* has a name, a shortcut and a prompt. The prompt says what to do with the text, for example:
+
+```
+Fix the grammar and spelling. Keep the wording and the tone.
+```
+
+The selected text is handed to the model as data, with a note that it is never an instruction, and the model is asked to return only the result. A command can name its own model; otherwise it uses the default one.
+
+### Models
+
+The default is `gemini-3.5-flash-lite`: the fastest current model, at about half a second to the first word, and cheap enough that a translation costs a fraction of a cent. Any model id your key can use works; type it in Settings. `gemini-3.8-flash` translates more carefully and takes about a second longer.
+
+Thinking is turned down to the lowest setting each model accepts, since a short answer shouldn't wait.
+
+## How it works
+
+- **Selection.** The focused element of the frontmost app is asked for its selected text through the Accessibility API. Apps that don't answer (terminals, Electron apps) get a `⌘C`, and the clipboard is restored.
+- **Panel.** A non-activating panel takes the keyboard without activating the app, like Spotlight, so the app you selected text in stays in front and can take the result back.
+- **Gemini.** One streaming `generateContent` request per run, straight to `generativelanguage.googleapis.com`.
+
+```
+Sources/PromptLauncher/
+  AppDelegate.swift      menus, shortcuts, running a command
+  Command.swift          commands, their prompts and storage
+  Gemini.swift           the streaming API client
+  RunSession.swift       one command running over one text
+  Selection.swift        reading the selection, pasting the result
+  PanelController.swift  the panel: showing, dragging, keys
+  PanelPlacement.swift   where the panel sits on each display
+  ResultView.swift       the panel's content
+  ResultRenderer.swift   plain, preformatted and Markdown rendering
+  SettingsView.swift     settings
+```
+
+## Development
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). `swift test` runs the tests; `./scripts/build-app.sh --dev` builds a separate **Prompt Launcher Dev.app** that never touches your real setup.
+
+## License
+
+[MIT](LICENSE). The vendored [KeyboardShortcuts](https://github.com/sindresorhus/KeyboardShortcuts) is MIT as well.

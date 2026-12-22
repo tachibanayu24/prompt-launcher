@@ -1,0 +1,355 @@
+import AppKit
+import Carbon.HIToolbox
+import Combine
+import SwiftUI
+
+/// Borderless glass panel in the middle of the screen. It takes keyboard focus without activating the app
+/// (like Spotlight), so the app the text was selected in stays in front and can take the result back.
+final class LauncherPanel: NSPanel {
+    /// Dev builds run next to the user's real work: they may only take the keyboard when a test explicitly asks.
+    var allowsKey = !AppInfo.isDevBuild
+    override var canBecomeKey: Bool { allowsKey }
+    override var canBecomeMain: Bool { true }
+    var onCancel: (() -> Void)?
+    /// Sees key presses before the text view does; returns true for the ones it handled.
+    var onKeyDown: ((NSEvent) -> Bool)?
+    /// Mouse-down on the panel's header: the controller moves the window itself (so it can snap).
+    var beginDrag: ((NSEvent) -> Void)?
+
+    /// Liquid Glass (and glass controls) switch to a lighter "inactive" rendering when the window loses key
+    /// status. AppKit asks these (private) hooks which look to use; always answering "active" keeps the panel
+    /// identical with or without focus. Key handling itself is untouched.
+    @objc func _hasActiveAppearance() -> Bool { true }
+    @objc func _hasActiveAppearanceIgnoringKeyFocus() -> Bool { true }
+    @objc func _hasKeyAppearance() -> Bool { true }
+    @objc func hasKeyAppearance() -> Bool { true }
+
+    override func sendEvent(_ event: NSEvent) {
+        if event.type == .keyDown, onKeyDown?(event) == true { return }
+        super.sendEvent(event)
+    }
+
+    /// The app is usually not active, so ⌘-shortcuts must be routed to the main menu here.
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if super.performKeyEquivalent(with: event) { return true }
+        return NSApp.mainMenu?.performKeyEquivalent(with: event) ?? false
+    }
+
+    override func cancelOperation(_ sender: Any?) { onCancel?() }
+
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
+}
+
+/// Owns the panel: where it appears, how tall it is, and what Return, ⌘C and Esc do in it.
+@MainActor
+final class PanelController: NSObject {
+    let panel: LauncherPanel
+    private let session: RunSession
+    private let prefs = Preferences.shared
+    var actions = PanelActions()
+
+    private let glass = NSGlassEffectView()
+    private let toast = ToastView()
+    private var cancellables = Set<AnyCancellable>()
+    private var outsideClickMonitor: Any?
+    private(set) var isShown = false
+    private var animationGeneration = 0
+    private var contentHeight: CGFloat = 76
+    private let placements = PanelPlacementStore()
+    /// Where the panel hangs on the display it is on: its top edge stays put while it grows with the text.
+    private var placement = PanelPlacement(centerOffset: 0, topMargin: 0)
+
+    private let cornerRadius: CGFloat = 22
+    private var width: CGFloat = 680
+    /// Box-drawn text is not wrapped, so it gets more room.
+    private let preformattedWidth: CGFloat = 1040
+    private let maxTextHeight: CGFloat = 420
+
+    init(session: RunSession) {
+        self.session = session
+        panel = LauncherPanel(contentRect: NSRect(x: 0, y: 0, width: width, height: contentHeight),
+                              styleMask: [.borderless, .nonactivatingPanel],
+                              backing: .buffered, defer: false)
+        super.init()
+        configurePanel()
+        buildContent()
+        bind()
+    }
+
+    // MARK: Setup
+
+    private func configurePanel() {
+        panel.level = .popUpMenu
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle, .transient]
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = true
+        panel.hidesOnDeactivate = false
+        panel.isReleasedWhenClosed = false
+        panel.animationBehavior = .none
+        panel.onCancel = { [weak self] in self?.actions.close() }
+        panel.onKeyDown = { [weak self] event in self?.handleKeyDown(event) ?? false }
+        panel.beginDrag = { [weak self] event in self?.drag(with: event) }
+    }
+
+    private func buildContent() {
+        // Clipped to the rounded shape: the active glass rendering otherwise tints the square corners too.
+        let root = NSView()
+        root.wantsLayer = true
+        root.layer?.cornerRadius = cornerRadius
+        root.layer?.cornerCurve = .continuous
+        root.layer?.masksToBounds = true
+        panel.contentView = root
+
+        // Apple's clear glass at the bottom, regular glass above it faded in by the Opacity setting.
+        let clearGlass = NSGlassEffectView()
+        clearGlass.style = .clear
+        clearGlass.cornerRadius = cornerRadius
+        glass.style = .regular
+        glass.cornerRadius = cornerRadius
+        let view = ResultView(session: session,
+                              actions: PanelActions(replace: { [weak self] in self?.actions.replace() },
+                                                    copy: { [weak self] in self?.actions.copy() },
+                                                    retry: { [weak self] in self?.actions.retry() },
+                                                    openSettings: { [weak self] in self?.actions.openSettings() },
+                                                    close: { [weak self] in self?.actions.close() }),
+                              maxTextHeight: maxTextHeight,
+                              onHeight: { [weak self] height in self?.setContentHeight(height) })
+        let host = NSHostingView(rootView: view)
+        host.sizingOptions = []
+        for v in [clearGlass, glass, host] as [NSView] {
+            v.frame = root.bounds
+            v.autoresizingMask = [.width, .height]
+            root.addSubview(v)
+        }
+        toast.translatesAutoresizingMaskIntoConstraints = false
+        root.addSubview(toast)
+        NSLayoutConstraint.activate([
+            toast.centerXAnchor.constraint(equalTo: root.centerXAnchor),
+            toast.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -8),
+        ])
+    }
+
+    private func bind() {
+        // Like a menu: switching to another app (⌘Tab, Dock) closes the panel.
+        NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didActivateApplicationNotification)
+            .compactMap { $0.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication }
+            .filter { $0 != NSRunningApplication.current }
+            .sink { [weak self] _ in self?.actions.close() }
+            .store(in: &cancellables)
+
+        prefs.$opacity.combineLatest(prefs.$theme)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _, _ in self?.applyAppearance() }
+            .store(in: &cancellables)
+
+        panel.publisher(for: \.effectiveAppearance)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.applyAppearance() }
+            .store(in: &cancellables)
+    }
+
+    private func applyAppearance() {
+        panel.appearance = prefs.theme.appearance
+        let base = panel.effectiveAppearance.isDark
+            ? NSColor(srgbRed: 0.11, green: 0.11, blue: 0.12, alpha: 1)
+            : NSColor(srgbRed: 0.985, green: 0.985, blue: 0.98, alpha: 1)
+        // 0 = Apple's clear glass, 0.5 = regular glass, 1 = regular glass with a solid tint.
+        let v = prefs.opacity
+        glass.alphaValue = min(1, v / 0.5)
+        glass.tintColor = v > 0.5 ? base.withAlphaComponent((v - 0.5) / 0.5 * 0.85) : nil
+    }
+
+    func showToast(_ message: String) {
+        toast.show(message)
+    }
+
+    // MARK: Keys
+
+    private func handleKeyDown(_ event: NSEvent) -> Bool {
+        let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
+        switch (Int(event.keyCode), modifiers) {
+        case (kVK_Return, []), (kVK_ANSI_KeypadEnter, []):
+            actions.replace()
+            return true
+        case (kVK_Escape, []):
+            actions.close()
+            return true
+        case (kVK_ANSI_C, [.command]):
+            // With part of the result selected, ⌘C copies that part, as anywhere else.
+            if let text = panel.firstResponder as? NSTextView, text.selectedRange().length > 0 { return false }
+            actions.copy()
+            return true
+        default:
+            return false
+        }
+    }
+
+    // MARK: Show / hide
+
+    /// `takeFocus: false` only for dev previews.
+    func show(takeFocus: Bool = true) {
+        let screen = pointerScreen()
+        let vf = screen.visibleFrame
+        animationGeneration += 1
+        if isShown {
+            // Already up (another command on the same text): stay where the user is looking.
+            if takeFocus { panel.makeKeyAndOrderFront(nil) }
+            return
+        }
+        placement = PanelPlacementStore.resolve(placements.saved, on: screen.displayInfo)
+        width = TextShape.isPreformatted(session.source) ? preformattedWidth : 680
+        isShown = true
+        if NSApp.isHidden { NSApp.unhideWithoutActivation() }
+        panel.alphaValue = 0
+        // Only the fade is animated: the frame keeps following the text while it streams in.
+        panel.setFrame(frame(on: vf), display: true)
+        panel.orderFrontRegardless()
+        if takeFocus { panel.makeKeyAndOrderFront(nil) }
+        installOutsideClickMonitor()
+
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.16
+            ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            panel.animator().alphaValue = 1
+        }
+    }
+
+    /// `completion` runs once the panel has given the keyboard back to the app underneath.
+    func hide(completion: (() -> Void)? = nil) {
+        guard isShown else {
+            completion?()
+            return
+        }
+        removeOutsideClickMonitor()
+        animationGeneration += 1
+        let generation = animationGeneration
+        isShown = false
+        // Clicks go through to what is underneath at once; the fade is only for the eye.
+        panel.ignoresMouseEvents = true
+
+        NSAnimationContext.runAnimationGroup({ ctx in
+            ctx.duration = 0.14
+            ctx.timingFunction = CAMediaTimingFunction(name: .easeIn)
+            panel.animator().alphaValue = 0
+        }, completionHandler: { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                if generation == self.animationGeneration {
+                    self.panel.orderOut(nil)
+                }
+                self.panel.ignoresMouseEvents = false
+                completion?()
+            }
+        })
+    }
+
+    private func frame(on visible: NSRect? = nil) -> NSRect {
+        let area = visible ?? panel.screen?.visibleFrame ?? NSScreen.main?.visibleFrame ?? .zero
+        return placement.frame(for: NSSize(width: width, height: contentHeight), in: area)
+    }
+
+    private func pointerScreen() -> NSScreen {
+        let mouse = NSEvent.mouseLocation
+        return NSScreen.screens.first { NSMouseInRect(mouse, $0.frame, false) } ?? NSScreen.main ?? NSScreen.screens[0]
+    }
+
+    /// Moves the window with the pointer until the button is released, snapping to the center line and the
+    /// screen edges (⌘ = no snap). Where it is dropped is where it comes up next on that display.
+    private func drag(with event: NSEvent) {
+        let grab = NSEvent.mouseLocation
+        let origin = panel.frame.origin
+        var moved = false
+        while let next = panel.nextEvent(matching: [.leftMouseDragged, .leftMouseUp]), next.type != .leftMouseUp {
+            // Closed under the pointer (Esc, a shortcut): the drag is over.
+            guard isShown else { return }
+            let mouse = NSEvent.mouseLocation
+            let dx = mouse.x - grab.x, dy = mouse.y - grab.y
+            guard moved || abs(dx) > 2 || abs(dy) > 2 else { continue }
+            moved = true
+            let frame = NSRect(origin: NSPoint(x: origin.x + dx, y: origin.y + dy), size: panel.frame.size)
+            panel.setFrameOrigin(PanelPlacement.dragged(frame, in: pointerScreen().visibleFrame,
+                                                        snapping: !next.modifierFlags.contains(.command)).origin)
+        }
+        guard moved, isShown else { return }
+        let screen = pointerScreen()
+        placement = PanelPlacement(frame: panel.frame, in: screen.visibleFrame)
+        placements.save(placement, on: screen.displayInfo)
+    }
+
+    private func setContentHeight(_ height: CGFloat) {
+        guard abs(height - contentHeight) > 0.5 else { return }
+        contentHeight = height
+        guard isShown else { return }
+        panel.setFrame(frame(), display: true)
+    }
+
+    /// Like a menu: a click anywhere else closes the panel. (Clicks in Settings are events of this app,
+    /// which a global monitor never sees.)
+    private func installOutsideClickMonitor() {
+        removeOutsideClickMonitor()
+        outsideClickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
+            MainActor.assumeIsolated { self?.actions.close() }
+        }
+    }
+
+    private func removeOutsideClickMonitor() {
+        if let monitor = outsideClickMonitor { NSEvent.removeMonitor(monitor) }
+        outsideClickMonitor = nil
+    }
+}
+
+/// A small glass pill message that fades in and out at the bottom of the panel.
+final class ToastView: NSView {
+    private let label = NSTextField(labelWithString: "")
+    private var hideWork: DispatchWorkItem?
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        alphaValue = 0
+        label.font = .systemFont(ofSize: 12, weight: .medium)
+        label.textColor = .labelColor
+        label.lineBreakMode = .byTruncatingTail
+        label.translatesAutoresizingMaskIntoConstraints = false
+
+        let glass = NSGlassEffectView()
+        glass.cornerRadius = 14
+        let inner = NSView()
+        glass.contentView = inner
+        inner.addSubview(label)
+        glass.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(glass)
+        NSLayoutConstraint.activate([
+            glass.leadingAnchor.constraint(equalTo: leadingAnchor),
+            glass.trailingAnchor.constraint(equalTo: trailingAnchor),
+            glass.topAnchor.constraint(equalTo: topAnchor),
+            glass.bottomAnchor.constraint(equalTo: bottomAnchor),
+            glass.heightAnchor.constraint(equalToConstant: 28),
+            label.leadingAnchor.constraint(equalTo: glass.leadingAnchor, constant: 14),
+            label.trailingAnchor.constraint(equalTo: glass.trailingAnchor, constant: -14),
+            label.centerYAnchor.constraint(equalTo: glass.centerYAnchor),
+            label.widthAnchor.constraint(lessThanOrEqualToConstant: 300),
+        ])
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    func show(_ message: String) {
+        label.stringValue = message
+        hideWork?.cancel()
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.18
+            animator().alphaValue = 1
+        }
+        let work = DispatchWorkItem { [weak self] in
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.3
+                self?.animator().alphaValue = 0
+            }
+        }
+        hideWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.2, execute: work)
+    }
+}

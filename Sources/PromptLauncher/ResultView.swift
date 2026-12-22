@@ -1,0 +1,235 @@
+import AppKit
+import SwiftUI
+
+/// What the panel can ask the app to do.
+struct PanelActions {
+    var replace: () -> Void = {}
+    var copy: () -> Void = {}
+    var retry: () -> Void = {}
+    var openSettings: () -> Void = {}
+    var close: () -> Void = {}
+}
+
+/// The panel's content: which command ran, its result as it streams in, and what the keys do.
+struct ResultView: View {
+    @ObservedObject var session: RunSession
+    @ObservedObject var prefs = Preferences.shared
+    var actions: PanelActions
+    /// Tallest the text may grow before it scrolls.
+    var maxTextHeight: CGFloat
+    var onHeight: (CGFloat) -> Void
+
+    @State private var textHeight: CGFloat = 0
+
+    var body: some View {
+        VStack(spacing: 0) {
+            header
+            Divider().opacity(0.6)
+            content
+            footer
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { onHeight($0) }
+        .frame(maxHeight: .infinity, alignment: .top)
+    }
+
+    private var header: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "character.cursor.ibeam")
+                .foregroundStyle(.secondary)
+            Text(session.command?.name ?? "Prompt Launcher")
+                .font(.system(size: 13, weight: .semibold))
+            Spacer()
+            if session.phase == .running {
+                ProgressView().controlSize(.small)
+            }
+            if !session.model.isEmpty, session.phase == .running || session.phase == .done {
+                Text(session.model)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.tertiary)
+            }
+        }
+        .padding(.horizontal, 16)
+        .frame(height: 40)
+        .overlay(DragHandle())
+    }
+
+    @ViewBuilder private var content: some View {
+        switch session.phase {
+        case .failed(let failure):
+            FailureView(failure: failure, actions: actions)
+        default:
+            // Until the first words arrive the selected text stands in, dimmed: the panel opens at its size.
+            let waiting = session.phase == .running && session.output.isEmpty
+            let text = waiting ? session.source : session.output
+            let shape = TextShape(of: text)
+            ResultText(text: ResultRenderer.render(text, shape: shape, fontSize: prefs.textSize,
+                                                   color: waiting ? .tertiaryLabelColor : .labelColor),
+                       unwrapped: shape == .preformatted, height: $textHeight)
+                .frame(height: min(max(textHeight, 22), maxTextHeight))
+                .padding(.vertical, 12)
+        }
+    }
+
+    @ViewBuilder private var footer: some View {
+        if session.phase == .running || session.phase == .done {
+            Divider().opacity(0.6)
+            HStack(spacing: 14) {
+                Spacer()
+                KeyHint(keys: "⌘R", label: "Retry", action: actions.retry)
+                KeyHint(keys: "⌘C", label: "Copy", action: actions.copy)
+                KeyHint(keys: "↵", label: "Replace", action: actions.replace)
+            }
+            .disabled(!session.hasResult)
+            .opacity(session.hasResult ? 1 : 0.45)
+            .padding(.horizontal, 14)
+            .frame(height: 34)
+        }
+    }
+}
+
+/// A key and what it does; also clickable.
+private struct KeyHint: View {
+    var keys: String
+    var label: String
+    var action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                Text(label)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+                Text(keys)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 5)
+                    .frame(minWidth: 20, minHeight: 18)
+                    .background(.quaternary.opacity(0.7), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+private struct FailureView: View {
+    var failure: RunSession.Failure
+    var actions: PanelActions
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: symbol)
+                .font(.system(size: 15))
+                .foregroundStyle(.secondary)
+            Text(message)
+                .font(.system(size: 13))
+                .lineLimit(3)
+                .textSelection(.enabled)
+            Spacer(minLength: 8)
+            switch failure {
+            case .missingKey:
+                Button("Open Settings", action: actions.openSettings)
+            case .needsAccessibility:
+                Button("Open Accessibility Settings") {
+                    Selection.openAccessibilitySettings()
+                    actions.close()
+                }
+            case .message:
+                Button("Retry", action: actions.retry)
+            case .noSelection:
+                EmptyView()
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 14)
+    }
+
+    private var symbol: String {
+        switch failure {
+        case .missingKey: "key"
+        case .noSelection: "text.cursor"
+        case .needsAccessibility: "hand.raised"
+        case .message: "exclamationmark.triangle"
+        }
+    }
+
+    private var message: String {
+        switch failure {
+        case .missingKey: "Add your Gemini API key to get started."
+        case .noSelection: "Select some text first."
+        case .needsAccessibility: "Allow Prompt Launcher in Accessibility to read the selected text."
+        case .message(let text): text
+        }
+    }
+}
+
+/// The result: selectable, scrolling once it is tall, and reporting the height its text needs.
+private struct ResultText: NSViewRepresentable {
+    var text: NSAttributedString
+    /// Box-drawn text is not wrapped: it scrolls sideways instead.
+    var unwrapped: Bool
+    @Binding var height: CGFloat
+
+    private static let inset = NSSize(width: 16, height: 0)
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let scroll = NSScrollView()
+        scroll.drawsBackground = false
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.scrollerStyle = .overlay
+        // TextKit 1, which draws the tables and blocks of rendered Markdown.
+        let storage = NSTextStorage()
+        let layout = NSLayoutManager()
+        let container = NSTextContainer(size: NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude))
+        storage.addLayoutManager(layout)
+        layout.addTextContainer(container)
+        let textView = NSTextView(frame: .zero, textContainer: container)
+        textView.isEditable = false
+        textView.isSelectable = true
+        textView.drawsBackground = false
+        textView.textContainerInset = Self.inset
+        textView.linkTextAttributes = [.foregroundColor: NSColor.linkColor, .cursor: NSCursor.pointingHand]
+        container.lineFragmentPadding = 0
+        textView.isVerticallyResizable = true
+        textView.autoresizingMask = [.width]
+        textView.minSize = .zero
+        textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: .greatestFiniteMagnitude)
+        scroll.documentView = textView
+        return scroll
+    }
+
+    func updateNSView(_ scroll: NSScrollView, context: Context) {
+        guard let textView = scroll.documentView as? NSTextView, let container = textView.textContainer,
+              let layout = textView.layoutManager else { return }
+        scroll.hasHorizontalScroller = unwrapped
+        textView.isHorizontallyResizable = unwrapped
+        container.widthTracksTextView = !unwrapped
+        container.size = NSSize(width: unwrapped ? .greatestFiniteMagnitude : max(0, scroll.contentSize.width - Self.inset.width * 2),
+                                height: .greatestFiniteMagnitude)
+
+        // The view stays at the top while the text streams in: a translation is read from its first line.
+        if !textView.attributedString().isEqual(to: text) {
+            textView.textStorage?.setAttributedString(text)
+        }
+
+        layout.ensureLayout(for: container)
+        var needed = ceil(layout.usedRect(for: container).height)
+        if unwrapped { needed += NSScroller.scrollerWidth(for: .regular, scrollerStyle: .overlay) }
+        if abs(needed - height) > 0.5 {
+            DispatchQueue.main.async { height = needed }
+        }
+    }
+}
+
+/// The part of the panel it can be dragged by.
+private struct DragHandle: NSViewRepresentable {
+    final class Handle: NSView {
+        override func mouseDown(with event: NSEvent) {
+            (window as? LauncherPanel)?.beginDrag?(event)
+        }
+    }
+    func makeNSView(context: Context) -> NSView { Handle() }
+    func updateNSView(_ nsView: NSView, context: Context) {}
+}

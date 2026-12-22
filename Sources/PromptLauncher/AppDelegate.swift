@@ -1,0 +1,306 @@
+import AppKit
+import Combine
+import KeyboardShortcuts
+import SwiftUI
+
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelegate {
+    private let prefs = Preferences.shared
+    private let keys = APIKeyStore.shared
+    private let store = CommandStore()
+    private var session: RunSession!
+    private var panel: PanelController!
+    private var settingsWindow: NSWindow?
+    private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+    private var cancellables = Set<AnyCancellable>()
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.setActivationPolicy(.accessory)
+        let keys = keys
+        session = RunSession(generator: GeminiClient(apiKey: { keys.key }))
+        panel = PanelController(session: session)
+        panel.actions = PanelActions(replace: { [weak self] in self?.replaceSelection() },
+                                     copy: { [weak self] in self?.copyResult() },
+                                     retry: { [weak self] in self?.retry() },
+                                     openSettings: { [weak self] in self?.openSettings() },
+                                     close: { [weak self] in self?.closePanel() })
+
+        buildMainMenu()
+        configureStatusItem()
+        installDefaultShortcuts()
+        // Shortcuts follow the list of commands.
+        store.$commands
+            .map { $0.map(\.id) }
+            .removeDuplicates()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.registerShortcuts() }
+            .store(in: &cancellables)
+        prefs.$theme
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] theme in self?.settingsWindow?.appearance = theme.appearance }
+            .store(in: &cancellables)
+        installDevHooks()
+
+        // First run: the key is the one thing that can't have a default.
+        if !keys.hasKey && !AppInfo.isDevBuild {
+            DispatchQueue.main.async { self.openSettings() }
+        }
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        openSettings()
+        return false
+    }
+
+    // MARK: Shortcuts
+
+    /// The built-in commands start with shortcuts; set once, so clearing one in Settings sticks.
+    private func installDefaultShortcuts() {
+        let key = "didInstallDefaultShortcuts"
+        // Not in dev builds: they must not grab the shortcuts of the installed app.
+        guard !AppInfo.isDevBuild, !UserDefaults.standard.bool(forKey: key) else { return }
+        UserDefaults.standard.set(true, forKey: key)
+        for command in store.commands {
+            guard let shortcut = PromptCommand.defaultShortcuts[command.id] else { continue }
+            KeyboardShortcuts.setShortcut(shortcut, for: command.shortcutName)
+        }
+    }
+
+    private func registerShortcuts() {
+        KeyboardShortcuts.removeAllHandlers()
+        for command in store.commands {
+            let id = command.id
+            KeyboardShortcuts.onKeyDown(for: command.shortcutName) { [weak self] in self?.trigger(id) }
+        }
+    }
+
+    // MARK: Running a command
+
+    /// A command's shortcut or menu item: take the selection of the app in front and run the command on it.
+    /// With the panel already up, the command runs on the text that is in it (Japanese ↔ English, say).
+    private func trigger(_ id: String) {
+        guard let command = store.command(id: id) else { return }
+        if panel.isShown, !session.source.isEmpty {
+            session.run(command, on: session.source, defaultModel: prefs.effectiveModel)
+            return
+        }
+        guard Selection.isTrusted else {
+            Selection.requestTrust()
+            session.fail(.needsAccessibility, command: command)
+            panel.show()
+            return
+        }
+        let app = NSWorkspace.shared.frontmostApplication
+        Task { [weak self] in
+            let text = await Selection.read(from: app)
+            guard let self else { return }
+            if let text {
+                self.run(command, on: text)
+            } else {
+                self.showNoSelection(for: command)
+            }
+        }
+    }
+
+    /// Nothing to work on: say so, then get out of the way.
+    private func showNoSelection(for command: PromptCommand) {
+        session.fail(.noSelection, command: command)
+        panel.show()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) { [weak self] in
+            guard let self, self.session.phase == .failed(.noSelection) else { return }
+            self.closePanel()
+        }
+    }
+
+    private func run(_ command: PromptCommand, on text: String, takeFocus: Bool = true) {
+        session.run(command, on: text, defaultModel: prefs.effectiveModel)
+        panel.show(takeFocus: takeFocus)
+    }
+
+    private func retry() {
+        session.retry(defaultModel: prefs.effectiveModel)
+    }
+
+    /// Return: the result goes where the selection was.
+    private func replaceSelection() {
+        guard session.hasResult else { return }
+        let text = session.output
+        panel.hide {
+            Task { await Selection.paste(text) }
+        }
+    }
+
+    private func copyResult() {
+        guard session.hasResult else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(session.output, forType: .string)
+        panel.showToast("Copied")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.closePanel() }
+    }
+
+    private func closePanel() {
+        session.cancel()
+        panel.hide()
+    }
+
+    // MARK: Menus
+
+    private func configureStatusItem() {
+        // Named, so macOS remembers where the user ⌘-drags it, across launches and updates.
+        statusItem.autosaveName = "PromptLauncher"
+        let image = NSImage(systemSymbolName: "character.cursor.ibeam", accessibilityDescription: "Prompt Launcher")?
+            .withSymbolConfiguration(.init(pointSize: 14, weight: .medium))
+        image?.isTemplate = true
+        statusItem.button?.image = image
+        let menu = NSMenu()
+        menu.delegate = self
+        statusItem.menu = menu
+    }
+
+    /// The menu bar menu lists the commands as they are now, each with its shortcut.
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        guard menu === statusItem.menu else { return }
+        menu.removeAllItems()
+        for command in store.commands {
+            let item = menu.addItem(withTitle: command.name, action: #selector(runFromMenu(_:)), keyEquivalent: "")
+            item.representedObject = command.id
+            item.target = self
+            item.setShortcut(for: command.shortcutName)
+        }
+        menu.addItem(.separator())
+        menu.addItem(withTitle: "Settings…", action: #selector(openSettings), keyEquivalent: ",").target = self
+        menu.addItem(.separator())
+        menu.addItem(withTitle: "Quit Prompt Launcher", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+    }
+
+    /// Accessory apps show no menu bar, but key equivalents still route through the main menu.
+    private func buildMainMenu() {
+        let main = NSMenu()
+
+        let appMenu = NSMenu()
+        appMenu.addItem(withTitle: "Settings…", action: #selector(openSettings), keyEquivalent: ",").target = self
+        appMenu.addItem(withTitle: "Quit Prompt Launcher", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        main.addItem(submenu: appMenu, title: "Prompt Launcher")
+
+        let file = NSMenu(title: "File")
+        file.addItem(withTitle: "Retry", action: #selector(retryFromMenu), keyEquivalent: "r").target = self
+        file.addItem(withTitle: "Close", action: #selector(closeWindow), keyEquivalent: "w").target = self
+        main.addItem(submenu: file, title: "File")
+
+        let edit = NSMenu(title: "Edit")
+        edit.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
+        edit.addItem(withTitle: "Redo", action: Selector(("redo:")), keyEquivalent: "Z")
+        edit.addItem(.separator())
+        edit.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        edit.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        edit.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        main.addItem(submenu: edit, title: "Edit")
+
+        let view = NSMenu(title: "View")
+        view.addItem(withTitle: "Bigger", action: #selector(increaseText), keyEquivalent: "+").target = self
+        view.addItem(withTitle: "Bigger", action: #selector(increaseText), keyEquivalent: "=").target = self
+        view.addItem(withTitle: "Smaller", action: #selector(decreaseText), keyEquivalent: "-").target = self
+        view.addItem(withTitle: "Actual Size", action: #selector(resetText), keyEquivalent: "0").target = self
+        main.addItem(submenu: view, title: "View")
+
+        NSApp.mainMenu = main
+    }
+
+    // MARK: Actions
+
+    @objc private func runFromMenu(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? String else { return }
+        // Let the menu close first, so the keyboard is back with the app that holds the selection.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { self.trigger(id) }
+    }
+
+    @objc private func retryFromMenu() {
+        guard panel.isShown else { return }
+        retry()
+    }
+
+    @objc private func closeWindow() {
+        if let window = NSApp.keyWindow, window === settingsWindow {
+            window.performClose(nil)
+        } else {
+            closePanel()
+        }
+    }
+
+    @objc private func increaseText() { prefs.textSize = min(Preferences.textSizeRange.upperBound, prefs.textSize + 1) }
+    @objc private func decreaseText() { prefs.textSize = max(Preferences.textSizeRange.lowerBound, prefs.textSize - 1) }
+    @objc private func resetText() { prefs.textSize = Preferences.defaultTextSize }
+
+    /// Settings is an ordinary window: the panel steps aside and the app activates for it, so it can't end
+    /// up behind the panel or floating over other apps.
+    @objc func openSettings() {
+        closePanel()
+        if settingsWindow == nil {
+            let window = NSWindow(contentRect: .zero, styleMask: [.titled, .closable], backing: .buffered, defer: false)
+            let host = NSHostingController(rootView: SettingsView(store: store))
+            host.sizingOptions = [.preferredContentSize]
+            window.contentViewController = host
+            window.setContentSize(host.view.fittingSize)
+            window.title = "Prompt Launcher Settings"
+            window.appearance = prefs.theme.appearance
+            window.isReleasedWhenClosed = false
+            window.delegate = self
+            settingsWindow = window
+            window.center()
+        }
+        NSApp.activate()
+        settingsWindow?.makeKeyAndOrderFront(nil)
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        // Hand the keyboard back to the app used before Settings.
+        guard (notification.object as? NSWindow) === settingsWindow, !panel.isShown else { return }
+        NSApp.hide(nil)
+    }
+
+    // MARK: Dev hooks
+
+    /// Dev builds only: lets tests drive the panel without synthesizing keyboard input or a selection.
+    /// `PromptLauncherDev.run` takes "<command id>\n<text>" as its object.
+    private func installDevHooks() {
+        guard AppInfo.isDevBuild else { return }
+        observeDev("run") { app, object in
+            let parts = (object ?? "").split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false)
+            guard parts.count == 2, let command = app.store.command(id: String(parts[0])) else { return }
+            app.run(command, on: String(parts[1]), takeFocus: false)
+        }
+        observeDev("fail") { app, object in
+            let failure: RunSession.Failure = switch object {
+            case "missingKey": .missingKey
+            case "noSelection": .noSelection
+            case "needsAccessibility": .needsAccessibility
+            default: .message(object ?? "Something went wrong")
+            }
+            app.session.fail(failure, command: app.store.commands.first)
+            app.panel.show(takeFocus: false)
+        }
+        observeDev("copy") { app, _ in app.copyResult() }
+        observeDev("close") { app, _ in app.closePanel() }
+        observeDev("settings") { app, _ in app.openSettings() }
+    }
+
+    private func observeDev(_ name: String, _ handler: @escaping @MainActor (AppDelegate, String?) -> Void) {
+        DistributedNotificationCenter.default().addObserver(forName: .init("PromptLauncherDev." + name), object: nil,
+                                                            queue: .main) { [weak self] notification in
+            let object = notification.object as? String
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                handler(self, object)
+            }
+        }
+    }
+}
+
+private extension NSMenu {
+    func addItem(submenu: NSMenu, title: String) {
+        let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+        item.submenu = submenu
+        addItem(item)
+    }
+}

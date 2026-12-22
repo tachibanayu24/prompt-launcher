@@ -1,0 +1,337 @@
+import AppKit
+
+/// How a result is laid out.
+enum TextShape: Equatable {
+    /// Wrapped prose, line breaks as written.
+    case plain
+    /// Terminal tables and other box-drawn text: monospaced and unwrapped, or nothing lines up.
+    case preformatted
+    /// Headings, lists, code, tables: rendered.
+    case markdown
+
+    init(of text: String) {
+        if TextShape.isPreformatted(text) {
+            self = .preformatted
+        } else if TextShape.looksLikeMarkdown(text) {
+            self = .markdown
+        } else {
+            self = .plain
+        }
+    }
+
+    static func isPreformatted(_ text: String) -> Bool {
+        text.unicodeScalars.contains { (0x2500...0x257F).contains($0.value) }
+    }
+
+    /// Plain prose is left alone: only text that uses Markdown's own syntax is rendered as Markdown.
+    static func looksLikeMarkdown(_ text: String) -> Bool {
+        markdownSigns.contains { text.range(of: $0, options: .regularExpression) != nil }
+    }
+
+    private static let markdownSigns = [
+        #"(?m)^ {0,3}#{1,6} +\S"#,                    // heading
+        #"(?m)^ {0,3}(```|~~~)"#,                     // fenced code
+        #"(?m)^\s*([-*+]|\d{1,3}[.)]) +\S"#,          // list item
+        #"(?m)^ {0,3}> ?\S"#,                         // quote
+        #"(?m)^.*\|.*\n *\|? *:?-{3,}:? *(\|.*)?$"#,  // table header and its rule
+        #"\*\*[^*\n]+\*\*"#,                          // bold
+        #"`[^`\n]+`"#,                                // inline code
+        #"\[[^\]\n]+\]\([^)\s]+\)"#,                  // link
+    ]
+}
+
+/// Turns a result into the styled text the panel shows.
+enum ResultRenderer {
+    static func render(_ text: String, shape: TextShape, fontSize: CGFloat, color: NSColor = .labelColor) -> NSAttributedString {
+        switch shape {
+        case .plain:
+            return NSAttributedString(string: text, attributes: [
+                .font: NSFont.systemFont(ofSize: fontSize), .foregroundColor: color, .paragraphStyle: prose(),
+            ])
+        case .preformatted:
+            return NSAttributedString(string: text, attributes: [
+                .font: NSFont.monospacedSystemFont(ofSize: fontSize - 1, weight: .regular), .foregroundColor: color,
+                .paragraphStyle: NSParagraphStyle.default,
+            ])
+        case .markdown:
+            return MarkdownRenderer(fontSize: fontSize, color: color).render(text)
+        }
+    }
+
+    static func prose(spacing: CGFloat = 0) -> NSMutableParagraphStyle {
+        let style = NSMutableParagraphStyle()
+        style.lineSpacing = 3
+        style.paragraphSpacing = spacing
+        return style
+    }
+}
+
+/// Renders Markdown for reading: Foundation parses it, and every block becomes paragraphs styled here.
+struct MarkdownRenderer {
+    var fontSize: CGFloat
+    var color: NSColor = .labelColor
+
+    private static let codeBackground = NSColor(name: nil) { $0.isDark ? NSColor(white: 1, alpha: 0.09) : NSColor(white: 0, alpha: 0.055) }
+    private static let rule = NSColor(name: nil) { $0.isDark ? NSColor(white: 1, alpha: 0.2) : NSColor(white: 0, alpha: 0.16) }
+    private static let listIndent: CGFloat = 20
+    /// A line break inside a paragraph (U+2028), so the lines stay one paragraph.
+    static let lineSeparator = "\u{2028}"
+
+    func render(_ source: String) -> NSAttributedString {
+        let options = AttributedString.MarkdownParsingOptions(allowsExtendedAttributes: false, interpretedSyntax: .full,
+                                                              failurePolicy: .returnPartiallyParsedIfPossible)
+        guard let parsed = try? AttributedString(markdown: source, options: options) else {
+            return ResultRenderer.render(source, shape: .plain, fontSize: fontSize, color: color)
+        }
+
+        // Consecutive runs of one block (same innermost identity) are laid out together.
+        var blocks: [(intent: PresentationIntent?, runs: [AttributedString.Runs.Run])] = []
+        for run in parsed.runs {
+            if let last = blocks.last, last.intent == run.presentationIntent {
+                blocks[blocks.count - 1].runs.append(run)
+            } else {
+                blocks.append((run.presentationIntent, [run]))
+            }
+        }
+
+        let out = NSMutableAttributedString()
+        var context = Context()
+        for (index, block) in blocks.enumerated() {
+            let kinds = block.intent?.components ?? []
+            let isLast = index == blocks.count - 1
+            append(block.runs, in: parsed, kinds: kinds, isLast: isLast, to: out, &context)
+        }
+        return out
+    }
+
+    /// What carries over from block to block.
+    private struct Context {
+        /// List items whose marker is already written (an item can hold several paragraphs).
+        var markedItems = Set<Int>()
+        var tables: [Int: NSTextTable] = [:]
+        var quotes: [Int: NSTextBlock] = [:]
+    }
+
+    // MARK: Blocks
+
+    private func append(_ runs: [AttributedString.Runs.Run], in parsed: AttributedString, kinds: [PresentationIntent.IntentType],
+                        isLast: Bool, to out: NSMutableAttributedString, _ context: inout Context) {
+        var headerLevel: Int?
+        var codeBlock = false
+        var isRule = false
+        var items: [(identity: Int, ordinal: Int, ordered: Bool)] = []
+        var cell: (column: Int, row: Int, header: Bool)?
+        var table: (identity: Int, columns: [PresentationIntent.TableColumn])?
+        var quoteIDs: [Int] = []
+        var pendingItem: (identity: Int, ordinal: Int)?
+        var row = 0
+        var isHeaderRow = false
+        var column = 0
+
+        // Innermost first.
+        for component in kinds {
+            switch component.kind {
+            case .header(let level): headerLevel = level
+            case .codeBlock: codeBlock = true
+            case .thematicBreak: isRule = true
+            case .listItem(let ordinal): pendingItem = (component.identity, ordinal)
+            case .orderedList, .unorderedList:
+                if let item = pendingItem {
+                    if case .orderedList = component.kind {
+                        items.append((item.identity, item.ordinal, true))
+                    } else {
+                        items.append((item.identity, item.ordinal, false))
+                    }
+                    pendingItem = nil
+                }
+            case .blockQuote: quoteIDs.append(component.identity)
+            case .tableCell(let index): column = index; cell = (index, 0, false)
+            case .tableHeaderRow: isHeaderRow = true
+            case .tableRow(let index): row = index
+            case .table(let columns): table = (component.identity, columns)
+            default: break
+            }
+        }
+        if cell != nil { cell = (column, isHeaderRow ? 0 : row, isHeaderRow) }
+
+        let style = ResultRenderer.prose(spacing: 8)
+        var textBlocks: [NSTextBlock] = []
+        var font = NSFont.systemFont(ofSize: fontSize)
+        var textColor = color
+        let body = NSMutableAttributedString()
+
+        // Quotes: a bar down the left, outermost first.
+        for id in quoteIDs.reversed() {
+            let block = context.quotes[id] ?? {
+                let block = NSTextBlock()
+                block.setContentWidth(100, type: .percentageValueType)
+                block.setWidth(3, type: .absoluteValueType, for: .border, edge: .minX)
+                block.setBorderColor(MarkdownRenderer.rule, for: .minX)
+                block.setWidth(12, type: .absoluteValueType, for: .padding, edge: .minX)
+                block.setWidth(4, type: .absoluteValueType, for: .margin, edge: .minY)
+                block.setWidth(8, type: .absoluteValueType, for: .margin, edge: .maxY)
+                context.quotes[id] = block
+                return block
+            }()
+            textBlocks.append(block)
+            textColor = color.blended(withFraction: 0.35, of: .clear) ?? color
+        }
+
+        if isRule {
+            let line = NSTextBlock()
+            line.setContentWidth(100, type: .percentageValueType)
+            line.setWidth(1, type: .absoluteValueType, for: .border, edge: .minY)
+            line.setBorderColor(MarkdownRenderer.rule, for: .minY)
+            line.setWidth(6, type: .absoluteValueType, for: .margin, edge: .minY)
+            textBlocks.append(line)
+            style.textBlocks = textBlocks
+            style.paragraphSpacing = 0
+            style.lineSpacing = 0
+            out.append(NSAttributedString(string: "\u{00A0}\n", attributes: [.font: NSFont.systemFont(ofSize: 2), .paragraphStyle: style]))
+            return
+        }
+
+        if codeBlock {
+            let block = CodeTextBlock()
+            block.setContentWidth(100, type: .percentageValueType)
+            block.setWidth(10, type: .absoluteValueType, for: .padding)
+            block.setWidth(12, type: .absoluteValueType, for: .padding, edge: .minX)
+            block.setWidth(6, type: .absoluteValueType, for: .margin, edge: .minY)
+            block.setWidth(10, type: .absoluteValueType, for: .margin, edge: .maxY)
+            textBlocks.append(block)
+            style.textBlocks = textBlocks
+            style.lineSpacing = 2
+            style.paragraphSpacing = 0
+            var code = runs.map { String(parsed[$0.range].characters) }.joined()
+            while code.hasSuffix("\n") { code.removeLast() }
+            out.append(NSAttributedString(string: code + "\n", attributes: [
+                .font: NSFont.monospacedSystemFont(ofSize: fontSize - 1.5, weight: .regular),
+                .foregroundColor: textColor, .paragraphStyle: style,
+            ]))
+            return
+        }
+
+        if let table, let cell {
+            let textTable = context.tables[table.identity] ?? {
+                let textTable = NSTextTable()
+                textTable.numberOfColumns = table.columns.count
+                textTable.layoutAlgorithm = .automaticLayoutAlgorithm
+                textTable.collapsesBorders = true
+                textTable.hidesEmptyCells = false
+                context.tables[table.identity] = textTable
+                return textTable
+            }()
+            let block = NSTextTableBlock(table: textTable, startingRow: cell.row, rowSpan: 1, startingColumn: cell.column, columnSpan: 1)
+            block.setWidth(0.5, type: .absoluteValueType, for: .border)
+            block.setBorderColor(MarkdownRenderer.rule)
+            block.setWidth(5, type: .absoluteValueType, for: .padding)
+            block.setWidth(9, type: .absoluteValueType, for: .padding, edge: .minX)
+            block.setWidth(9, type: .absoluteValueType, for: .padding, edge: .maxX)
+            if cell.header { block.backgroundColor = MarkdownRenderer.codeBackground }
+            textBlocks.append(block)
+            style.paragraphSpacing = 0
+            if cell.column < table.columns.count {
+                switch table.columns[cell.column].alignment {
+                case .center: style.alignment = .center
+                case .right: style.alignment = .right
+                default: style.alignment = .left
+                }
+            }
+            if cell.header { font = .systemFont(ofSize: fontSize, weight: .semibold) }
+        }
+
+        if let level = headerLevel {
+            let sizes: [CGFloat] = [7, 4, 2, 1, 0, 0]
+            font = .systemFont(ofSize: fontSize + sizes[min(max(level, 1), 6) - 1], weight: level <= 2 ? .bold : .semibold)
+            style.paragraphSpacingBefore = out.length == 0 ? 0 : 6
+            style.paragraphSpacing = 6
+        }
+
+        // Lists: a marker hanging in the indent, once per item.
+        if let item = items.first {
+            let depth = CGFloat(items.count)
+            let indent = depth * MarkdownRenderer.listIndent
+            style.firstLineHeadIndent = indent - MarkdownRenderer.listIndent
+            style.headIndent = indent
+            style.tabStops = [NSTextTab(textAlignment: .left, location: indent)]
+            style.paragraphSpacing = 3
+            if context.markedItems.insert(item.identity).inserted {
+                var marker = item.ordered ? "\(item.ordinal)." : "•"
+                var markerColor = color.blended(withFraction: 0.45, of: .clear) ?? color
+                // Task items keep their text marker out of the way: drawn as a box instead.
+                if let first = runs.first {
+                    let head = String(parsed[first.range].characters)
+                    if head.hasPrefix("[ ] ") { marker = "☐" } else if head.hasPrefix("[x] ") || head.hasPrefix("[X] ") { marker = "☑"; markerColor = .controlAccentColor }
+                }
+                body.append(NSAttributedString(string: marker + "\t", attributes: [
+                    .font: item.ordered ? NSFont.monospacedDigitSystemFont(ofSize: fontSize, weight: .regular) : NSFont.systemFont(ofSize: fontSize),
+                    .foregroundColor: markerColor,
+                ]))
+            } else {
+                style.firstLineHeadIndent = indent
+            }
+        }
+
+        style.textBlocks = textBlocks
+        var isFirstRun = true
+        for run in runs {
+            var text = String(parsed[run.range].characters)
+            if isFirstRun, items.first != nil, text.hasPrefix("[ ] ") || text.hasPrefix("[x] ") || text.hasPrefix("[X] ") {
+                text.removeFirst(4)
+            }
+            isFirstRun = false
+            body.append(inline(text, run: run, font: font, color: textColor))
+        }
+        body.append(NSAttributedString(string: "\n"))
+        body.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: body.length))
+        out.append(body)
+        // The very last block ends without a line of its own, unless a table or a quote needs it closed.
+        if isLast, textBlocks.isEmpty, out.string.hasSuffix("\n") {
+            out.deleteCharacters(in: NSRange(location: out.length - 1, length: 1))
+        }
+    }
+
+    // MARK: Inline
+
+    private func inline(_ text: String, run: AttributedString.Runs.Run, font: NSFont, color: NSColor) -> NSAttributedString {
+        let intent = run.inlinePresentationIntent ?? []
+        if intent.contains(.softBreak) || intent.contains(.lineBreak) {
+            return NSAttributedString(string: MarkdownRenderer.lineSeparator, attributes: [.font: font])
+        }
+        var attributes: [NSAttributedString.Key: Any] = [.foregroundColor: color]
+        var font = font
+        if intent.contains(.code) {
+            font = .monospacedSystemFont(ofSize: font.pointSize - 1, weight: .regular)
+            attributes[.backgroundColor] = MarkdownRenderer.codeBackground
+        }
+        if intent.contains(.stronglyEmphasized) { font = NSFontManager.shared.convert(font, toHaveTrait: .boldFontMask) }
+        if intent.contains(.emphasized) {
+            let italic = NSFontManager.shared.convert(font, toHaveTrait: .italicFontMask)
+            font = italic
+            // Japanese has no italic face: slant it instead.
+            if !italic.fontDescriptor.symbolicTraits.contains(.italic) || text.unicodeScalars.contains(where: { $0.value > 0x2E7F }) {
+                attributes[.obliqueness] = 0.16
+            }
+        }
+        if intent.contains(.strikethrough) {
+            attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
+            attributes[.foregroundColor] = color.blended(withFraction: 0.4, of: .clear) ?? color
+        }
+        if let link = run.link {
+            attributes[.link] = link
+        }
+        attributes[.font] = font
+        return NSAttributedString(string: text, attributes: attributes)
+    }
+
+    static var codeBlockBackground: NSColor { codeBackground }
+}
+
+/// A code block's background: one rounded rectangle behind all of its lines.
+final class CodeTextBlock: NSTextBlock {
+    override func drawBackground(withFrame frameRect: NSRect, in controlView: NSView?, characterRange charRange: NSRange,
+                                 layoutManager: NSLayoutManager) {
+        MarkdownRenderer.codeBlockBackground.setFill()
+        NSBezierPath(roundedRect: frameRect, xRadius: 8, yRadius: 8).fill()
+    }
+}
