@@ -140,6 +140,13 @@ private struct QuestionView: View {
                 .lineLimit(1...8)
                 .focused($isFocused)
                 .onAppear { isFocused = true }
+                // The field appears before the panel is shown, and a focus asked for in a hidden window is lost:
+                // ask again once the panel has the keyboard.
+                .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { notification in
+                    guard notification.object is LauncherPanel else { return }
+                    isFocused = false
+                    DispatchQueue.main.async { isFocused = true }
+                }
             if !source.isEmpty {
                 Text(source.trimmingCharacters(in: .whitespacesAndNewlines))
                     .font(.system(size: max(11, fontSize - 2)))
