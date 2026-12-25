@@ -4,8 +4,36 @@ import Testing
 
 /// Takes the keyboard for a moment, so it runs in CI only, or with `CI=1 swift test`.
 @MainActor
-@Suite(.enabled(if: ProcessInfo.processInfo.environment["CI"] != nil))
+@Suite(.serialized, .enabled(if: ProcessInfo.processInfo.environment["CI"] != nil))
 struct PanelFocusTests {
+    @Test func whatIsTypedOutlivesPickingAPartOfTheScreen() async throws {
+        NSApplication.shared.setActivationPolicy(.accessory)
+        let session = RunSession(generator: ScriptedGenerator { _ in RunSessionTests.yielding(["ok"]) })
+        let controller = PanelController(session: session)
+        // The second time the panel opens the focus is asked for in another way.
+        for _ in 0..<2 {
+            session.ask(about: "")
+            controller.show()
+            try await Task.sleep(for: .milliseconds(300))
+            func type(_ text: String) throws {
+                let field = try #require(controller.panel.firstResponder as? NSTextView)
+                field.insertText(text, replacementRange: NSRange(location: NSNotFound, length: 0))
+            }
+            try type("before")
+            for _ in 0..<2 {
+                controller.suspend()
+                try await Task.sleep(for: .milliseconds(150))
+                controller.resume()
+                try await Task.sleep(for: .milliseconds(300))
+            }
+            try type(" after")
+            try await Task.sleep(for: .milliseconds(100))
+            #expect(session.question == "before after")
+            controller.hide { session.clear() }
+            try await Task.sleep(for: .milliseconds(300))
+        }
+    }
+
     @Test func theQuestionCanBeTypedAtOnceEveryTimeThePanelOpens() async throws {
         NSApplication.shared.setActivationPolicy(.accessory)
         let session = RunSession(generator: ScriptedGenerator { _ in RunSessionTests.yielding(["ok"]) })

@@ -28,6 +28,11 @@ struct ChatMessage: Equatable {
     enum Role: String { case user, model }
     var role: Role
     var text: String
+    var images: [AttachedImage] = []
+
+    var parts: [[String: Any]] {
+        images.map { ["inlineData": ["mimeType": $0.mimeType, "data": $0.data.base64EncodedString()]] } + [["text": text]]
+    }
 }
 
 /// A piece of a streamed answer.
@@ -168,7 +173,7 @@ final class GeminiClient: TextGenerator, @unchecked Sendable {
         if let config = thinking.config { generation["thinkingConfig"] = config }
         let body: [String: Any] = [
             "systemInstruction": ["parts": [["text": system]]],
-            "contents": messages.map { ["role": $0.role.rawValue, "parts": [["text": $0.text]]] },
+            "contents": messages.map { ["role": $0.role.rawValue, "parts": $0.parts] },
             "generationConfig": generation,
         ]
         var request = URLRequest(url: URL(string: "https://generativelanguage.googleapis.com/v1beta/models/\(model):streamGenerateContent?alt=sse")!)

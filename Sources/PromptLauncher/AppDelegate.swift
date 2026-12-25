@@ -31,6 +31,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         panel.actions = PanelActions(replace: { [weak self] in self?.replaceSelection() },
                                      submit: { [weak self] in self?.submitQuestion() },
                                      useModel: { [weak self] in self?.useModel($0) },
+                                     capture: { [weak self] in self?.captureScreen() },
                                      copy: { [weak self] in self?.copyResult() },
                                      retry: { [weak self] in self?.retry() },
                                      openSettings: { [weak self] in self?.openSettings() },
@@ -97,7 +98,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     /// A command's shortcut or menu item: take the selection of the app in front and run the command on it.
     /// With the panel already up, the command runs on the text that is in it (Japanese ↔ English, say).
     private func trigger(_ id: String) {
-        guard let command = store.command(id: id) else { return }
+        guard let command = store.command(id: id), !panel.isSuspended else { return }
         if panel.isShown, !session.source.isEmpty {
             session.run(command, on: session.source, defaultModel: prefs.effectiveModel)
             return
@@ -158,6 +159,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private func submitQuestion() {
         guard panel.isShown else { return }
         session.submitQuestion(defaultModel: prefs.effectiveModel)
+    }
+
+    /// The camera button: the panel steps aside while a part of the screen is picked, and comes back with it.
+    private func captureScreen() {
+        guard panel.isShown, !panel.isSuspended, session.takesQuestion else { return }
+        guard ScreenCapture.isAllowed else {
+            // Out of the way of the system's dialog; macOS restarts the app once it is allowed.
+            closePanel()
+            ScreenCapture.requestAccess()
+            return
+        }
+        panel.suspend()
+        Task { [weak self] in
+            let image = await ScreenCapture.selectArea()
+            guard let self else { return }
+            if let image { self.session.attach(image) }
+            self.panel.resume()
+        }
     }
 
     /// The app in front, when its selection can be read now.
@@ -255,6 +274,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
 
     private func closePanel() {
+        // Picking a part of the screen clicks outside of the panel; that doesn't close it.
+        guard !panel.isSuspended else { return }
         session.cancel()
         panel.hide { [weak self] in self?.forgetRun() }
     }

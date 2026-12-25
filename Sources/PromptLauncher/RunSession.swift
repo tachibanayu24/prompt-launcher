@@ -42,6 +42,9 @@ final class RunSession: ObservableObject {
     @Published private(set) var history: [Turn] = []
     /// What is being typed while `takesQuestion`.
     @Published var question = ""
+    /// The pictures that go with what is being typed, and those that went with the question on screen.
+    @Published private(set) var images: [AttachedImage] = []
+    @Published private(set) var sentImages: [AttachedImage] = []
 
     private let generator: TextGenerator
     private let makeTag: () -> String
@@ -71,12 +74,15 @@ final class RunSession: ObservableObject {
         self.model = model
         source = text
         output = ""
-        if !command.isQuestion { history = [] }
+        if !command.isQuestion {
+            history = []
+            sentImages = []
+        }
         stats = nil
         phase = .running
         let startedAt = ContinuousClock.now
         let tag = makeTag()
-        let request = Prompt.request(for: command, on: text, after: history, tag: tag)
+        let request = Prompt.request(for: command, on: text, with: sentImages, after: history, tag: tag)
         let stream = generator.stream(model: model, system: request.system, messages: request.messages)
         let task = Task { [weak self] in
             do {
@@ -142,14 +148,25 @@ final class RunSession: ObservableObject {
         source = text
     }
 
+    func attach(_ image: AttachedImage) {
+        guard takesQuestion else { return }
+        images.append(image)
+    }
+
+    func remove(_ image: AttachedImage) {
+        images.removeAll { $0 == image }
+    }
+
     /// Runs what the user typed; nil when there is nothing to run.
     @discardableResult
     func submitQuestion(defaultModel: String) -> Task<Void, Never>? {
         guard takesQuestion, !question.isBlank else { return nil }
-        if hasResult, let command { history.append(Turn(question: command.prompt, answer: output)) }
+        if hasResult, let command { history.append(Turn(question: command.prompt, images: sentImages, answer: output)) }
         // Only what is sent leaves the field: a rerun keeps a question that is half typed.
         let command = PromptCommand.ask(question, model: command?.model ?? "")
         question = ""
+        sentImages = images
+        images = []
         return run(command, on: source, defaultModel: defaultModel)
     }
 
@@ -165,6 +182,8 @@ final class RunSession: ObservableObject {
         source = ""
         output = ""
         history = []
+        images = []
+        sentImages = []
         phase = .failed(failure)
     }
 
@@ -184,6 +203,8 @@ final class RunSession: ObservableObject {
         output = ""
         question = ""
         history = []
+        images = []
+        sentImages = []
         stats = nil
         phase = .idle
     }
