@@ -56,9 +56,12 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 
-# Ad-hoc signature (the app embeds no frameworks), with the hardened runtime: no other process may load its
-# code into the app and borrow the Accessibility permission or the keychain item.
-codesign --force --options runtime --sign - "$APP" >/dev/null
+# Signed with the certificate from create-signing-identity.sh when this Mac has it, so macOS takes every build
+# for the same app and keeps its Accessibility permission; ad hoc otherwise. (The app embeds no frameworks.)
+# With the hardened runtime: no other process may load its code into the app and borrow the Accessibility
+# permission or the keychain item.
+IDENTITY="$(security find-identity -p codesigning | awk '/"Local Code Signing"/ && !seen++ { print $2 }')"
+codesign --force --options runtime --sign "${IDENTITY:--}" "$APP" >/dev/null
 codesign --verify --strict "$APP"
 echo "Built $APP"
 

@@ -52,14 +52,14 @@ cd prompt-launcher
 ./scripts/build-app.sh --install   # builds, copies to /Applications and launches
 ```
 
-The app lives in the menu bar, with no Dock icon. It is ad-hoc signed, so build it on the Mac that runs it.
+The app lives in the menu bar, with no Dock icon. It is signed on your Mac and not notarized, so build it on the Mac that runs it.
 
 ## Set up
 
 1. **API key.** Settings opens on first launch. Paste a key from [Google AI Studio](https://aistudio.google.com/apikey); it is stored in your login keychain.
 2. **Accessibility.** The first time you run a command, macOS asks to allow Prompt Launcher in *System Settings → Privacy & Security → Accessibility*. It needs this to read the selected text, to paste the result and to notice `⌃⇧⌘`.
 
-Rebuilding the app changes its ad-hoc signature, so macOS asks for both again: allow the keychain prompt, and in Accessibility remove the old entry and add the new one.
+If you rebuild the app now and then, run `./scripts/create-signing-identity.sh` once before building. It creates a self-signed certificate in your login keychain, and builds signed with it keep the Accessibility permission. Without it every build counts as a new app: in Accessibility, remove the old entry and add the new one. The keychain asks once after every rebuild either way; choose *Always Allow*.
 
 ## Usage
 
