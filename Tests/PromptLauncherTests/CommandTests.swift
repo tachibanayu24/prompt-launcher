@@ -67,13 +67,13 @@ import Testing
 }
 
 final class ScriptedGenerator: TextGenerator, @unchecked Sendable {
-    private let streams: @Sendable (String) -> AsyncThrowingStream<String, Error>
+    private let streams: @Sendable (String) -> AsyncThrowingStream<AnswerChunk, Error>
     private(set) var systems: [String] = []
     private(set) var texts: [String] = []
 
-    init(_ streams: @escaping @Sendable (String) -> AsyncThrowingStream<String, Error>) { self.streams = streams }
+    init(_ streams: @escaping @Sendable (String) -> AsyncThrowingStream<AnswerChunk, Error>) { self.streams = streams }
 
-    func stream(model: String, system: String, text: String) -> AsyncThrowingStream<String, Error> {
+    func stream(model: String, system: String, text: String) -> AsyncThrowingStream<AnswerChunk, Error> {
         systems.append(system)
         texts.append(text)
         return streams(text)
@@ -82,9 +82,10 @@ final class ScriptedGenerator: TextGenerator, @unchecked Sendable {
 
 @MainActor
 @Suite struct RunSessionTests {
-    nonisolated static func yielding(_ parts: [String], error: Error? = nil) -> AsyncThrowingStream<String, Error> {
+    nonisolated static func yielding(_ parts: [String], usage: TokenUsage? = nil, error: Error? = nil) -> AsyncThrowingStream<AnswerChunk, Error> {
         AsyncThrowingStream { continuation in
-            parts.forEach { continuation.yield($0) }
+            parts.forEach { continuation.yield(.text($0)) }
+            if let usage { continuation.yield(.usage(usage)) }
             continuation.finish(throwing: error)
         }
     }
@@ -97,6 +98,17 @@ final class ScriptedGenerator: TextGenerator, @unchecked Sendable {
         #expect(session.hasResult)
         #expect(session.model == "default-model")
         #expect(session.source == "こんにちは")
+    }
+
+    @Test func aFinishedRunSaysWhatItTook() async throws {
+        let session = RunSession(generator: ScriptedGenerator { _ in Self.yielding(["x"], usage: .init(input: 58, output: 120)) })
+        let run = session.run(.translateToEnglish, on: "t", defaultModel: "m")
+        #expect(session.stats == nil)
+        await run.value
+        #expect(try #require(session.stats).usage == .init(input: 58, output: 120))
+        session.clear()
+        #expect(session.stats == nil)
+        #expect(RunSession.Stats(duration: .milliseconds(940), usage: .init(input: 58, output: 120)).label.hasSuffix(" · ↑58 ↓120"))
     }
 
     @Test func aCommandsOwnModelWins() async {
@@ -123,11 +135,11 @@ final class ScriptedGenerator: TextGenerator, @unchecked Sendable {
     }
 
     @Test func aNewRunReplacesTheOneInFlight() async {
-        let (slow, feed) = AsyncThrowingStream<String, Error>.makeStream()
+        let (slow, feed) = AsyncThrowingStream<AnswerChunk, Error>.makeStream()
         let session = RunSession(generator: ScriptedGenerator { text in text.contains("first") ? slow : Self.yielding(["second result"]) })
         let first = session.run(.translateToEnglish, on: "first", defaultModel: "m")
         await session.run(.translateToJapanese, on: "second", defaultModel: "m").value
-        feed.yield("late text from the first run")
+        feed.yield(.text("late text from the first run"))
         feed.finish()
         await first.value
         #expect(session.output == "second result")
@@ -145,11 +157,11 @@ final class ScriptedGenerator: TextGenerator, @unchecked Sendable {
 
     @Test func aStreamReplacedByANewRunWritesNothingMore() async {
         // The old stream ignores cancellation and keeps talking: only the run's own generation stops it.
-        let (stubborn, feed) = AsyncThrowingStream<String, Error>.makeStream()
+        let (stubborn, feed) = AsyncThrowingStream<AnswerChunk, Error>.makeStream()
         let session = RunSession(generator: ScriptedGenerator { text in text.contains("first") ? stubborn : Self.yielding(["second"]) })
         session.run(.translateToEnglish, on: "first", defaultModel: "m")
         await session.run(.translateToEnglish, on: "another", defaultModel: "m").value
-        feed.yield("late words from the first run")
+        feed.yield(.text("late words from the first run"))
         feed.finish()
         for _ in 0..<20 { await Task.yield() }
         #expect(session.output == "second")

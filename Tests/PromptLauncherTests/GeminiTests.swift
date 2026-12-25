@@ -64,9 +64,9 @@ final class ScratchDefaults: UserDefaults, @unchecked Sendable {
 @Suite struct GeminiTests {
     func makeDefaults() -> UserDefaults { ScratchDefaults() }
 
-    func collect(_ stream: AsyncThrowingStream<String, Error>) async throws -> String {
+    func collect(_ stream: AsyncThrowingStream<AnswerChunk, Error>) async throws -> String {
         var out = ""
-        for try await delta in stream { out += delta }
+        for try await case .text(let delta) in stream { out += delta }
         return out
     }
 
@@ -81,6 +81,18 @@ final class ScratchDefaults: UserDefaults, @unchecked Sendable {
         ])])
         let client = GeminiClient(apiKey: { "k" }, defaults: makeDefaults(), transport: fake.transport)
         #expect(try await collect(client.stream(model: "m", system: "s", text: "hello")) == "こんにちは")
+    }
+
+    @Test func reportsTheTokensOnceWithThinkingAsOutput() async throws {
+        let fake = FakeGemini([.init(lines: [
+            FakeGemini.event("a"),
+            #"data: {"usageMetadata":{"promptTokenCount":7,"candidatesTokenCount":1}}"#,
+            #"data: {"usageMetadata":{"promptTokenCount":7,"candidatesTokenCount":5,"thoughtsTokenCount":3}}"#,
+        ])])
+        let client = GeminiClient(apiKey: { "k" }, defaults: makeDefaults(), transport: fake.transport)
+        var chunks: [AnswerChunk] = []
+        for try await chunk in client.stream(model: "m", system: "s", text: "t") { chunks.append(chunk) }
+        #expect(chunks == [.text("a"), .usage(.init(input: 7, output: 8))])
     }
 
     @Test func sendsTheKeyInAHeaderAndTheTextAsData() async throws {

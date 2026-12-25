@@ -46,6 +46,14 @@ struct ResultView: View {
             if session.phase == .running {
                 ProgressView().controlSize(.small)
             }
+            if let stats = session.stats, session.phase == .done {
+                Text(stats.label)
+                    .font(.system(size: 11))
+                    .monospacedDigit()
+                    .foregroundStyle(.tertiary)
+                    .fixedSize()
+                    .help("Time, tokens sent (↑) and received (↓)")
+            }
             if !session.model.isEmpty, session.phase == .running || session.phase == .done {
                 Text(session.model)
                     .font(.system(size: 11))
