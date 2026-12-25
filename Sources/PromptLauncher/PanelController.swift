@@ -127,7 +127,6 @@ final class PanelController: NSObject {
                               actions: PanelActions(replace: { [weak self] in self?.actions.replace() },
                                                     submit: { [weak self] in self?.actions.submit() },
                                                     useModel: { [weak self] in self?.actions.useModel($0) },
-                                                    stop: { [weak self] in self?.actions.stop() },
                                                     newConversation: { [weak self] in self?.actions.newConversation() },
                                                     capture: { [weak self] in self?.actions.capture() },
                                                     copy: { [weak self] in self?.actions.copy() },
@@ -198,10 +197,6 @@ final class PanelController: NSObject {
         let isReturn = Int(event.keyCode) == kVK_Return || Int(event.keyCode) == kVK_ANSI_KeypadEnter
         if event.isARepeat, isReturn { return true }
         let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
-        if modifiers == [.command], event.charactersIgnoringModifiers == "." {
-            if session.phase == .running { actions.stop() }
-            return true
-        }
         if session.isConversation {
             let field = panel.firstResponder as? NSTextView
             // An input method is composing (Japanese, say): Return and Esc are for its candidates.

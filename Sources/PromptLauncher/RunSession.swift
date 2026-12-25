@@ -173,30 +173,6 @@ final class RunSession: ObservableObject {
         return run(command, on: source, defaultModel: defaultModel)
     }
 
-    /// Ends a run early. What was written so far is kept; before the first word it is as if it was never sent.
-    func stop() {
-        guard phase == .running else { return }
-        cancel()
-        output = output.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard output.isEmpty else {
-            phase = .done
-            return
-        }
-        guard isConversation, let command else { return }
-        if question.isBlank { question = command.prompt }
-        images = sentImages + images
-        if let last = history.popLast() {
-            self.command = .ask(last.question, model: command.model)
-            sentImages = last.images
-            output = last.answer
-            phase = .done
-        } else {
-            self.command = .ask(model: command.model)
-            sentImages = []
-            phase = .asking
-        }
-    }
-
     /// Runs the same text through the same command again.
     func retry(defaultModel: String) {
         guard phase != .asking, let command, !source.isEmpty || (command.isQuestion && !command.prompt.isEmpty) else { return }

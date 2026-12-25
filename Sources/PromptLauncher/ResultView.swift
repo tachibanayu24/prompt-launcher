@@ -7,7 +7,6 @@ struct PanelActions {
     /// Sends the question that was typed.
     var submit: () -> Void = {}
     var useModel: (String) -> Void = { _ in }
-    var stop: () -> Void = {}
     var newConversation: () -> Void = {}
     /// Lets the user pick a part of the screen to go with the question.
     var capture: () -> Void = {}
@@ -166,16 +165,14 @@ struct SessionView: View {
     private var footer: some View {
         HStack(spacing: 14) {
             Spacer()
-            if session.phase == .running {
-                KeyHint(keys: "⌘.", label: "Stop", action: actions.stop)
-            } else {
-                KeyHint(keys: "⌘R", label: "Retry", action: actions.retry)
-                KeyHint(keys: "⌘C", label: "Copy", action: actions.copy)
-                // With something typed, Return sends it.
-                KeyHint(keys: session.question.isBlank ? "↵" : nil,
-                        label: session.isConversation && !session.replacesSelection ? "Insert" : "Replace", action: actions.replace)
-            }
+            KeyHint(keys: "⌘R", label: "Retry", action: actions.retry)
+            KeyHint(keys: "⌘C", label: "Copy", action: actions.copy)
+            // With something typed, Return sends it.
+            KeyHint(keys: session.question.isBlank ? "↵" : nil,
+                    label: session.isConversation && !session.replacesSelection ? "Insert" : "Replace", action: actions.replace)
         }
+        .disabled(!session.hasResult)
+        .opacity(session.hasResult ? 1 : 0.45)
         .padding(.horizontal, Self.margin - 2)
         .frame(height: Self.footerHeight)
         .animation(.smooth(duration: 0.2), value: session.phase)
@@ -387,22 +384,19 @@ private struct QuestionField: View {
     }
 
     private var sendButton: some View {
-        let isRunning = session.phase == .running
-        return Button(action: isRunning ? actions.stop : actions.submit) {
-            Image(systemName: isRunning ? "stop.circle.fill" : "arrow.up.circle.fill")
+        Button(action: actions.submit) {
+            Image(systemName: "arrow.up.circle.fill")
                 .font(.system(size: 21))
                 .symbolRenderingMode(.palette)
-                .foregroundStyle(.white, isRunning ? Color.secondary : session.canSubmit ? Color.accentColor : Color.secondary.opacity(0.35))
-                .contentTransition(.symbolEffect(.replace))
+                .foregroundStyle(.white, session.canSubmit ? Color.accentColor : Color.secondary.opacity(0.35))
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
         .focusable(false)
-        .disabled(!isRunning && !session.canSubmit)
-        .animation(.smooth(duration: 0.2), value: isRunning)
+        .disabled(!session.canSubmit)
         .animation(.smooth(duration: 0.2), value: session.canSubmit)
-        .help(isRunning ? "Stop (⌘.)" : "Ask (↵)")
-        .accessibilityLabel(isRunning ? "Stop" : "Ask")
+        .help("Ask (↵)")
+        .accessibilityLabel("Ask")
     }
 
     private var field: some View {

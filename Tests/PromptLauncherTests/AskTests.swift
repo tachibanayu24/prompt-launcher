@@ -126,33 +126,6 @@ import Testing
         #expect(session.question == "Second?" && session.command?.prompt == "First?")
     }
 
-    @Test func stoppingBeforeTheFirstWordTakesTheQuestionBack() async throws {
-        let (stream, _) = AsyncThrowingStream<AnswerChunk, Error>.makeStream()
-        let session = RunSession(generator: ScriptedGenerator { $0 == "First?" ? RunSessionTests.yielding(["answer"]) : stream })
-        let image = try #require(AttachedImage(Self.picture()))
-        session.ask(about: "")
-        session.question = "First?"
-        await session.submitQuestion(defaultModel: "m")?.value
-        session.attach(image)
-        session.question = "Second?"
-        session.submitQuestion(defaultModel: "m")
-        session.stop()
-        #expect(session.question == "Second?" && session.images == [image])
-        #expect(session.phase == .done && session.output == "answer" && session.command?.prompt == "First?" && session.history.isEmpty)
-    }
-
-    @Test func stoppingLaterKeepsWhatWasWritten() async throws {
-        let (stream, feed) = AsyncThrowingStream<AnswerChunk, Error>.makeStream()
-        let session = RunSession(generator: ScriptedGenerator { _ in stream })
-        session.ask(about: "")
-        session.question = "First?"
-        session.submitQuestion(defaultModel: "m")
-        feed.yield(.text("half an answer "))
-        for _ in 0..<100 where session.output.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
-        session.stop()
-        #expect(session.hasResult && session.output == "half an answer")
-    }
-
     static func picture(width: Int = 40, height: Int = 20) -> Data {
         let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: height, bitsPerSample: 8, samplesPerPixel: 4,
                                       hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!

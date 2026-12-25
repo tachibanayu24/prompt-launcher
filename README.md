@@ -74,7 +74,6 @@ If you rebuild the app now and then, run `./scripts/create-signing-identity.sh` 
 | `⌘⇧J` / `⌘⇧E` (configurable) | Translate the selection to Japanese / English |
 | `⌃⇧⌘` on their own (can be turned off) | Open the conversation, or close it; `Return` sends a prompt, `⇧Return` breaks the line |
 | `⌘N` | New conversation |
-| `⌘.` | Stop the answer |
 | The other shortcut, while the panel is open | Run that command on the same text; the same shortcut closes it |
 | `Return` | Replace the selection with the result (without a selection, insert it) |
 | `⌘C` | Copy the result and close (a conversation stays open); with part of it selected, copy just that part |

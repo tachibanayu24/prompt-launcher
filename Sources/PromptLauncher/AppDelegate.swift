@@ -37,7 +37,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         panel.actions = PanelActions(replace: { [weak self] in self?.replaceSelection() },
                                      submit: { [weak self] in self?.submitQuestion() },
                                      useModel: { [weak self] in self?.useModel($0) },
-                                     stop: { [weak self] in self?.stop() },
                                      newConversation: { [weak self] in self?.newConversation() },
                                      capture: { [weak self] in self?.captureScreen() },
                                      copy: { [weak self] in self?.copyResult() },
@@ -278,13 +277,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     // MARK: What can be done with a result
 
-    private func stop() {
-        let session = panel.session
-        session.stop()
-        // A command stopped before its first word has nothing to show.
-        if session.phase == .idle { closePanel() }
-    }
-
     /// The model picked in the panel is kept for the command on screen, or for questions.
     private func useModel(_ model: String) {
         let session = panel.session
@@ -522,7 +514,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             app.submitQuestion()
         }
         observeDev("model") { app, object in app.useModel(object ?? "") }
-        observeDev("stop") { app, _ in app.stop() }
         observeDev("copy") { app, _ in app.copyResult() }
         observeDev("close") { app, _ in app.closePanel() }
         observeDev("settings") { app, _ in app.openSettings() }
