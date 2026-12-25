@@ -6,6 +6,7 @@ struct PanelActions {
     var replace: () -> Void = {}
     /// Sends the question that was typed.
     var submit: () -> Void = {}
+    var useModel: (String) -> Void = { _ in }
     var copy: () -> Void = {}
     var retry: () -> Void = {}
     var openSettings: () -> Void = {}
@@ -37,6 +38,17 @@ struct ResultView: View {
 
     private var header: some View {
         HStack(spacing: 8) {
+            title.overlay(DragHandle())
+            if !session.model.isEmpty {
+                ModelMenu(model: session.model, onSelect: actions.useModel)
+            }
+        }
+        .padding(.trailing, 16)
+        .frame(height: 40)
+    }
+
+    private var title: some View {
+        HStack(spacing: 8) {
             Image(systemName: "character.cursor.ibeam")
                 .foregroundStyle(.secondary)
             Text(session.command?.name ?? "Prompt Launcher")
@@ -52,17 +64,10 @@ struct ResultView: View {
                     .monospacedDigit()
                     .foregroundStyle(.tertiary)
                     .fixedSize()
-                    .help("Time, tokens sent (↑) and received (↓)")
-            }
-            if !session.model.isEmpty, session.phase == .running || session.phase == .done {
-                Text(session.model)
-                    .font(.system(size: 11))
-                    .foregroundStyle(.tertiary)
             }
         }
-        .padding(.horizontal, 16)
-        .frame(height: 40)
-        .overlay(DragHandle())
+        .padding(.leading, 16)
+        .frame(maxHeight: .infinity)
     }
 
     @ViewBuilder private var content: some View {
@@ -139,6 +144,30 @@ private struct QuestionView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 16)
         .padding(.vertical, 14)
+    }
+}
+
+/// The model in use; click it to switch.
+private struct ModelMenu: View {
+    var model: String
+    var onSelect: (String) -> Void
+
+    var body: some View {
+        Menu {
+            Picker("Model", selection: Binding(get: { model }, set: onSelect)) {
+                ForEach(ModelCatalog.choices(current: model), id: \.self) { Text($0).tag($0) }
+            }
+            .pickerStyle(.inline)
+            .labelsHidden()
+        } label: {
+            Text("\(model) \(Image(systemName: "chevron.up.chevron.down"))")
+                .font(.system(size: 11))
+                .foregroundStyle(.tertiary)
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize()
     }
 }
 

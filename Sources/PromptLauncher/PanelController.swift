@@ -116,6 +116,7 @@ final class PanelController: NSObject {
         let view = ResultView(session: session,
                               actions: PanelActions(replace: { [weak self] in self?.actions.replace() },
                                                     submit: { [weak self] in self?.actions.submit() },
+                                                    useModel: { [weak self] in self?.actions.useModel($0) },
                                                     copy: { [weak self] in self?.actions.copy() },
                                                     retry: { [weak self] in self?.actions.retry() },
                                                     openSettings: { [weak self] in self?.actions.openSettings() },

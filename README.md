@@ -28,6 +28,7 @@
 - **Your own commands.** A command is a name, a prompt and a shortcut. Add "Fix grammar" or "Summarize" in Settings; each can use its own model.
 - **Where you want it.** Drag the panel by its header; every display remembers its own spot.
 - **Liquid Glass**, in light and dark, from crystal clear to tinted.
+- **What it took.** Time and tokens (`↑` sent, `↓` received) are in the header, next to the model.
 - **Your key, your data.** It talks to the Gemini API directly. There's no server in between, no account and no telemetry.
 
 <p align="center">
@@ -90,7 +91,7 @@ The selected text is handed to the model as data, with a note that it is never a
 
 ### Models
 
-The default is `gemini-3.1-flash-lite`: about a second to the first word, and cheap enough that a translation costs a fraction of a cent. In repeated runs over prose, Markdown, logs and chat messages it translated all of them every time. Any model id your key can use works; type it in Settings. `gemini-3.5-flash-lite` answers in half the time, but now and then hands a text back untranslated.
+The default is `gemini-3.1-flash-lite`: about a second to the first word, and cheap enough that a translation costs a fraction of a cent. In repeated runs over prose, Markdown, logs and chat messages it translated all of them every time. Any model id your key can use works; type it in Settings, or click the model’s name in the panel to switch: the choice is kept for that command (or for questions), and the text is run again. `gemini-3.5-flash-lite` answers in half the time, but now and then hands a text back untranslated.
 
 Thinking is turned down to the lowest setting each model accepts, since a short answer shouldn't wait.
 

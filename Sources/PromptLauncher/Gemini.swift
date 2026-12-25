@@ -7,6 +7,22 @@ struct TokenUsage: Equatable {
     var output: Int
 }
 
+/// The models offered in the panel, lightest first: Gemini 3.1 and later, general text only, without those that
+/// are retired and forwarded to another. Any other id can be typed in Settings. (As of December 2026.)
+enum ModelCatalog {
+    static let ids = [
+        "gemini-3.1-flash-lite", "gemini-3.5-flash-lite",
+        "gemini-3.6-flash", "gemini-3.8-flash",
+        "gemini-helium", "gemini-4-hydrogen",
+        "gemini-3.1-pro-preview", "gemini-4-neon", "gemini-4-carbon",
+    ]
+
+    /// The list, with the model in use in it even when it was typed by hand.
+    static func choices(current: String) -> [String] {
+        current.isEmpty || ids.contains(current) ? ids : [current] + ids
+    }
+}
+
 /// A piece of a streamed answer.
 enum AnswerChunk: Equatable {
     case text(String)

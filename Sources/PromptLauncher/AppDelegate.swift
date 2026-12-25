@@ -30,6 +30,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         panel = PanelController(session: session)
         panel.actions = PanelActions(replace: { [weak self] in self?.replaceSelection() },
                                      submit: { [weak self] in self?.submitQuestion() },
+                                     useModel: { [weak self] in self?.useModel($0) },
                                      copy: { [weak self] in self?.copyResult() },
                                      retry: { [weak self] in self?.retry() },
                                      openSettings: { [weak self] in self?.openSettings() },
@@ -123,7 +124,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     /// already up, the next question is about the same text.
     private func ask() {
         if panel.isShown, origin != nil {
-            if session.phase != .asking { session.ask(about: session.source) }
+            if session.phase != .asking { session.ask(about: session.source, model: prefs.askModel, defaultModel: prefs.effectiveModel) }
             return
         }
         guard let app = appToRead(for: .ask()) else { return }
@@ -134,7 +135,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             self.isReadingSelection = false
             guard self.accepts(selection.text, for: .ask()) else { return }
             self.origin = selection.origin
-            self.session.ask(about: selection.text)
+            self.session.ask(about: selection.text, model: self.prefs.askModel, defaultModel: self.prefs.effectiveModel)
             self.panel.show()
         }
     }
@@ -185,6 +186,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     private func retry() {
         session.retry(defaultModel: prefs.effectiveModel)
+    }
+
+    /// The model picked in the panel is kept for the command on screen, or for questions.
+    private func useModel(_ model: String) {
+        guard let command = session.command, panel.isShown, !isPasting else { return }
+        if command.isQuestion {
+            prefs.askModel = model
+        } else if var saved = store.command(id: command.id) {
+            saved.model = model
+            store.save(saved)
+        }
+        session.use(model: model)
     }
 
     /// Return: the result goes where the selection was — once, and only there.
@@ -382,13 +395,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         }
         // The selected text, which may be empty; then the question typed about it.
         observeDev("ask") { app, object in
-            app.session.ask(about: object ?? "")
+            app.session.ask(about: object ?? "", model: app.prefs.askModel, defaultModel: app.prefs.effectiveModel)
             app.panel.show(takeFocus: false)
         }
         observeDev("submit") { app, object in
             app.session.question = object ?? ""
             app.submitQuestion()
         }
+        observeDev("model") { app, object in app.useModel(object ?? "") }
         observeDev("copy") { app, _ in app.copyResult() }
         observeDev("close") { app, _ in app.closePanel() }
         observeDev("settings") { app, _ in app.openSettings() }
