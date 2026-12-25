@@ -1,8 +1,21 @@
 import Foundation
 
+/// What a run cost, as the API counts it.
+struct TokenUsage: Equatable {
+    var input: Int
+    /// Thinking included: it is billed as output.
+    var output: Int
+}
+
+/// A piece of a streamed answer.
+enum AnswerChunk: Equatable {
+    case text(String)
+    case usage(TokenUsage)
+}
+
 /// Something that turns a prompt and a text into streamed output.
 protocol TextGenerator {
-    func stream(model: String, system: String, text: String) -> AsyncThrowingStream<String, Error>
+    func stream(model: String, system: String, text: String) -> AsyncThrowingStream<AnswerChunk, Error>
 }
 
 struct GeminiError: LocalizedError, Equatable {
@@ -53,7 +66,7 @@ final class GeminiClient: TextGenerator, @unchecked Sendable {
         self.transport = transport
     }
 
-    func stream(model: String, system: String, text: String) -> AsyncThrowingStream<String, Error> {
+    func stream(model: String, system: String, text: String) -> AsyncThrowingStream<AnswerChunk, Error> {
         AsyncThrowingStream { continuation in
             let task = Task {
                 do {
@@ -83,6 +96,7 @@ final class GeminiClient: TextGenerator, @unchecked Sendable {
                         remember(variant, for: model)
                         var length = 0
                         var finish: String?
+                        var usage: TokenUsage?
                         for try await line in response.lines {
                             guard let event = Self.event(fromSSELine: line) else { continue }
                             if let error = event.error { throw GeminiError(status: 0, message: error) }
@@ -91,8 +105,10 @@ final class GeminiClient: TextGenerator, @unchecked Sendable {
                                 guard length <= Self.maxOutputLength else {
                                     throw GeminiError(status: 0, message: "The answer is too long to show.")
                                 }
-                                continuation.yield(text)
+                                continuation.yield(.text(text))
                             }
+                            // Counted up as the answer grows: the last one is the total.
+                            usage = event.usage ?? usage
                             finish = event.finishReason ?? event.blockReason ?? finish
                         }
                         // A stream can end early (length limit, safety filter, a dropped connection): only one
@@ -103,6 +119,7 @@ final class GeminiClient: TextGenerator, @unchecked Sendable {
                         guard finish == "STOP" else {
                             throw GeminiError(status: 0, message: "Gemini stopped before finishing" + (finish.map { " (\($0.prefix(40)))." } ?? "."))
                         }
+                        if let usage { continuation.yield(.usage(usage)) }
                         break
                     }
                     continuation.finish()
@@ -146,6 +163,7 @@ final class GeminiClient: TextGenerator, @unchecked Sendable {
         var finishReason: String?
         /// Set when the prompt itself was refused.
         var blockReason: String?
+        var usage: TokenUsage?
         /// An error reported after the response had started.
         var error: String?
     }
@@ -169,6 +187,9 @@ final class GeminiClient: TextGenerator, @unchecked Sendable {
             if let reason = candidate["finishReason"] as? String { event.finishReason = reason }
         }
         if !text.isEmpty { event.text = text }
+        if let usage = object["usageMetadata"] as? [String: Any], let input = usage["promptTokenCount"] as? Int {
+            event.usage = TokenUsage(input: input, output: (usage["candidatesTokenCount"] as? Int ?? 0) + (usage["thoughtsTokenCount"] as? Int ?? 0))
+        }
         event.blockReason = (object["promptFeedback"] as? [String: Any])?["blockReason"] as? String
         return event == Event() ? nil : event
     }

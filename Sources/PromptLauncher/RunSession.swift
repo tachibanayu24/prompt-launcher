@@ -13,6 +13,18 @@ final class RunSession: ObservableObject {
         case failed(Failure)
     }
 
+    /// How long a finished run took, and its tokens when the API said.
+    struct Stats: Equatable {
+        var duration: Duration
+        var usage: TokenUsage?
+
+        var label: String {
+            let seconds = duration.formatted(.units(allowed: [.seconds], width: .narrow, fractionalPart: .show(length: 1)))
+            guard let usage else { return seconds }
+            return "\(seconds) · ↑\(usage.input.formatted()) ↓\(usage.output.formatted())"
+        }
+    }
+
     enum Failure: Equatable {
         case missingKey
         case noSelection
@@ -25,6 +37,7 @@ final class RunSession: ObservableObject {
     @Published private(set) var source = ""
     @Published private(set) var output = ""
     @Published private(set) var phase: Phase = .idle
+    @Published private(set) var stats: Stats?
     /// What is being typed while the phase is `asking`.
     @Published var question = ""
 
@@ -54,7 +67,9 @@ final class RunSession: ObservableObject {
         self.model = model
         source = text
         output = ""
+        stats = nil
         phase = .running
+        let startedAt = ContinuousClock.now
         let tag = makeTag()
         let request = Prompt.request(for: command, on: text, tag: tag)
         let stream = generator.stream(model: model, system: request.system, text: request.user)
@@ -64,8 +79,13 @@ final class RunSession: ObservableObject {
                 // times a second, not once per chunk.
                 var pending = ""
                 var shownAt = ContinuousClock.now - .seconds(1)
-                for try await delta in stream {
+                var usage: TokenUsage?
+                for try await chunk in stream {
                     guard let self, self.generation == generation else { return }
+                    guard case .text(let delta) = chunk else {
+                        if case .usage(let total) = chunk { usage = total }
+                        continue
+                    }
                     pending += TextSafety.clean(delta)
                     if ContinuousClock.now - shownAt >= RunSession.updateInterval {
                         self.output += pending
@@ -75,6 +95,7 @@ final class RunSession: ObservableObject {
                 }
                 guard let self, self.generation == generation else { return }
                 self.output = (self.output + pending).trimmingCharacters(in: .whitespacesAndNewlines)
+                self.stats = Stats(duration: ContinuousClock.now - startedAt, usage: usage)
                 self.phase = .done
             } catch {
                 guard let self, self.generation == generation, !(error is CancellationError) else { return }
@@ -129,6 +150,7 @@ final class RunSession: ObservableObject {
         source = ""
         output = ""
         question = ""
+        stats = nil
         phase = .idle
     }
 }
