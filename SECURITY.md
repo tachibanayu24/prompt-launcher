@@ -25,5 +25,5 @@ Selected text is untrusted: a web page or a log can contain text written to stee
 
 - With nothing selected, some editors copy the whole line on `⌘C`; that line is then what is sent.
 - An app that takes longer than about half a second to answer `⌘C` or `⌘V` can leave the clipboard holding the selection or the result.
-- Builds are ad-hoc signed with the hardened runtime. Anything running as you can still read your keychain after you approve it, as with any app.
+- Builds are signed ad hoc, or with a self-signed certificate if you create one, with the hardened runtime. Whatever runs as you could sign with that certificate too, and pass for the app where Accessibility is concerned. Anything running as you can still read your keychain after you approve it, as with any app.
 - The model reports a setting it doesn't support with an error; the app then retries with another setting, so the first run on a new model may send the text more than once.
