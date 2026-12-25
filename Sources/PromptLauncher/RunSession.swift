@@ -6,6 +6,8 @@ import Foundation
 final class RunSession: ObservableObject {
     enum Phase: Equatable {
         case idle
+        /// Waiting for the user to type what to do.
+        case asking
         case running
         case done
         case failed(Failure)
@@ -23,6 +25,8 @@ final class RunSession: ObservableObject {
     @Published private(set) var source = ""
     @Published private(set) var output = ""
     @Published private(set) var phase: Phase = .idle
+    /// What is being typed while the phase is `asking`.
+    @Published var question = ""
 
     private let generator: TextGenerator
     private let makeTag: () -> String
@@ -52,7 +56,8 @@ final class RunSession: ObservableObject {
         output = ""
         phase = .running
         let tag = makeTag()
-        let stream = generator.stream(model: model, system: Prompt.system(for: command, tag: tag), text: Prompt.user(text, tag: tag))
+        let request = Prompt.request(for: command, on: text, tag: tag)
+        let stream = generator.stream(model: model, system: request.system, text: request.user)
         let task = Task { [weak self] in
             do {
                 // Every change of the output lays the whole text out again: the words are handed over a dozen
@@ -80,9 +85,24 @@ final class RunSession: ObservableObject {
         return task
     }
 
+    /// Asks the user what to do with `text`, which may be empty.
+    func ask(about text: String) {
+        clear()
+        command = .ask()
+        source = text
+        phase = .asking
+    }
+
+    /// Runs what the user typed; nil when there is nothing to run.
+    @discardableResult
+    func submitQuestion(defaultModel: String) -> Task<Void, Never>? {
+        guard phase == .asking, !question.isBlank else { return nil }
+        return run(.ask(question), on: source, defaultModel: defaultModel)
+    }
+
     /// Runs the same text through the same command again.
     func retry(defaultModel: String) {
-        guard let command, !source.isEmpty else { return }
+        guard phase != .asking, let command, !source.isEmpty || (command.isQuestion && !command.prompt.isEmpty) else { return }
         run(command, on: source, defaultModel: defaultModel)
     }
 
@@ -108,6 +128,7 @@ final class RunSession: ObservableObject {
         model = ""
         source = ""
         output = ""
+        question = ""
         phase = .idle
     }
 }

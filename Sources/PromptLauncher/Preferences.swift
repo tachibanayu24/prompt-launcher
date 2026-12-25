@@ -31,6 +31,9 @@ final class Preferences: ObservableObject {
     /// Used by every command that doesn't name its own model.
     @Published var model: String { didSet { defaults.set(model, forKey: "model") } }
 
+    /// Whether ⌃⇧⌘ on its own opens the panel to type a prompt.
+    @Published var asksOnChord: Bool { didSet { defaults.set(asksOnChord, forKey: "asksOnChord") } }
+
     static let textSizeRange: ClosedRange<Double> = 11...20
     static let defaultTextSize: Double = 14
     /// The cheapest current model that translated every test text, every time, and never took selected text
@@ -46,6 +49,7 @@ final class Preferences: ObservableObject {
         opacity = defaults.object(forKey: "opacity") as? Double ?? 0.4
         theme = ThemeMode(rawValue: defaults.string(forKey: "theme") ?? "") ?? .system
         textSize = defaults.object(forKey: "textSize") as? Double ?? Preferences.defaultTextSize
+        asksOnChord = defaults.object(forKey: "asksOnChord") as? Bool ?? true
         model = defaults.string(forKey: "model") ?? Preferences.defaultModel
     }
 }

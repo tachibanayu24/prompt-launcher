@@ -115,6 +115,7 @@ final class PanelController: NSObject {
         glass.cornerRadius = cornerRadius
         let view = ResultView(session: session,
                               actions: PanelActions(replace: { [weak self] in self?.actions.replace() },
+                                                    submit: { [weak self] in self?.actions.submit() },
                                                     copy: { [weak self] in self?.actions.copy() },
                                                     retry: { [weak self] in self?.actions.retry() },
                                                     openSettings: { [weak self] in self?.actions.openSettings() },
@@ -183,6 +184,7 @@ final class PanelController: NSObject {
         let isReturn = Int(event.keyCode) == kVK_Return || Int(event.keyCode) == kVK_ANSI_KeypadEnter
         if event.isARepeat, isReturn { return true }
         let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
+        if session.phase == .asking { return handleKeyDownWhileAsking(event, isReturn: isReturn, modifiers: modifiers) }
         switch (Int(event.keyCode), modifiers) {
         case (kVK_Return, []), (kVK_ANSI_KeypadEnter, []):
             actions.replace()
@@ -196,6 +198,25 @@ final class PanelController: NSObject {
             // With part of the result selected, ⌘C copies that part, as anywhere else.
             if let text = panel.firstResponder as? NSTextView, text.selectedRange().length > 0 { return false }
             actions.copy()
+            return true
+        }
+    }
+
+    /// The keys belong to the question field, except for sending it, a line break in it, and closing.
+    private func handleKeyDownWhileAsking(_ event: NSEvent, isReturn: Bool, modifiers: NSEvent.ModifierFlags) -> Bool {
+        let field = panel.firstResponder as? NSTextView
+        // An input method is composing (Japanese, say): Return and Esc are for its candidates.
+        if field?.hasMarkedText() == true { return false }
+        switch (isReturn, modifiers) {
+        case (true, []):
+            actions.submit()
+            return true
+        case (true, [.shift]):
+            field?.insertNewlineIgnoringFieldEditor(nil)
+            return true
+        default:
+            guard Int(event.keyCode) == kVK_Escape, modifiers.isEmpty else { return false }
+            actions.close()
             return true
         }
     }
@@ -214,7 +235,7 @@ final class PanelController: NSObject {
         }
         placement = PanelPlacementStore.resolve(placements.saved, on: screen.displayInfo)
         area = vf
-        width = TextShape.isPreformatted(session.source) ? preformattedWidth : 680
+        width = session.phase != .asking && TextShape.isPreformatted(session.source) ? preformattedWidth : 680
         isShown = true
         if NSApp.isHidden { NSApp.unhideWithoutActivation() }
         panel.alphaValue = 0

@@ -4,6 +4,8 @@ import SwiftUI
 /// What the panel can ask the app to do.
 struct PanelActions {
     var replace: () -> Void = {}
+    /// Sends the question that was typed.
+    var submit: () -> Void = {}
     var copy: () -> Void = {}
     var retry: () -> Void = {}
     var openSettings: () -> Void = {}
@@ -39,6 +41,7 @@ struct ResultView: View {
                 .foregroundStyle(.secondary)
             Text(session.command?.name ?? "Prompt Launcher")
                 .font(.system(size: 13, weight: .semibold))
+                .lineLimit(1)
             Spacer()
             if session.phase == .running {
                 ProgressView().controlSize(.small)
@@ -56,12 +59,16 @@ struct ResultView: View {
 
     @ViewBuilder private var content: some View {
         switch session.phase {
+        case .asking:
+            QuestionView(question: $session.question, source: session.source, fontSize: prefs.textSize)
         case .failed(let failure):
             FailureView(failure: failure, actions: actions)
         default:
-            // Until the first words arrive the selected text stands in, dimmed: the panel opens at its size.
+            // Until the first words arrive the selected text (or the question, without one) stands in, dimmed:
+            // the panel opens at its size.
             let waiting = session.phase == .running && session.output.isEmpty
-            let text = waiting ? session.source : session.output
+            let standIn = session.source.isEmpty ? session.command?.prompt ?? "" : session.source
+            let text = waiting ? standIn : session.output
             // The stand-in is shown as it is: only an answer is rendered.
             let shape: TextShape = waiting ? (TextShape.isPreformatted(text) ? .preformatted : .plain) : TextShape(of: text)
             ResultText(content: .init(text: text, shape: shape, fontSize: prefs.textSize, dimmed: waiting), height: $textHeight)
@@ -71,19 +78,59 @@ struct ResultView: View {
     }
 
     @ViewBuilder private var footer: some View {
-        if session.phase == .running || session.phase == .done {
+        if session.phase == .asking {
+            Divider().opacity(0.6)
+            HStack {
+                Spacer()
+                KeyHint(keys: "↵", label: "Ask", action: actions.submit)
+            }
+            .disabled(session.question.isBlank)
+            .opacity(session.question.isBlank ? 0.45 : 1)
+            .padding(.horizontal, 14)
+            .frame(height: 34)
+        } else if session.phase == .running || session.phase == .done {
             Divider().opacity(0.6)
             HStack(spacing: 14) {
                 Spacer()
                 KeyHint(keys: "⌘R", label: "Retry", action: actions.retry)
                 KeyHint(keys: "⌘C", label: "Copy", action: actions.copy)
-                KeyHint(keys: "↵", label: "Replace", action: actions.replace)
+                KeyHint(keys: "↵", label: session.source.isEmpty ? "Insert" : "Replace", action: actions.replace)
             }
             .disabled(!session.hasResult)
             .opacity(session.hasResult ? 1 : 0.45)
             .padding(.horizontal, 14)
             .frame(height: 34)
         }
+    }
+}
+
+/// Where a question is typed, above the selected text it is about.
+private struct QuestionView: View {
+    @Binding var question: String
+    var source: String
+    var fontSize: CGFloat
+    @FocusState private var isFocused: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            TextField("Ask anything", text: $question, axis: .vertical)
+                .textFieldStyle(.plain)
+                .font(.system(size: fontSize + 2))
+                .lineLimit(1...8)
+                .focused($isFocused)
+                .onAppear { isFocused = true }
+            if !source.isEmpty {
+                Text(source.trimmingCharacters(in: .whitespacesAndNewlines))
+                    .font(.system(size: max(11, fontSize - 2)))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(3)
+                    .padding(.leading, 10)
+                    .overlay(alignment: .leading) { Capsule().fill(.quaternary).frame(width: 3) }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 14)
     }
 }
 

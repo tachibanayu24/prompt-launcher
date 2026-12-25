@@ -15,6 +15,8 @@ Thanks for your interest! Issues and pull requests are welcome.
   ```
   Any local process can post these, which is why only the dev build listens.
 
+  `PromptLauncherDev.ask` (object: the selected text, or nothing) opens the panel to type a prompt, and `.submit` (object: the prompt) sends it.
+
   `PromptLauncherDev.fail` (object: `missingKey`, `noSelection`, `needsAccessibility` or a message), `.copy`, `.close` and `.settings` work the same way.
 
 ## Before opening a pull request
