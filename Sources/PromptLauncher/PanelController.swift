@@ -317,7 +317,14 @@ final class PanelController: NSObject {
     private func setContentHeight(_ height: CGFloat) {
         guard abs(height - contentHeight) > 0.5 else { return }
         contentHeight = height
+        // Not from within the layout pass that reports the height: resized there, the window can end up smaller
+        // than its content, which then loses its top.
+        DispatchQueue.main.async { [weak self] in self?.fitToContent() }
+    }
+
+    private func fitToContent() {
         guard isShown else { return }
+        let height = contentHeight
         guard !isDragging else {
             // Under the pointer the panel grows from its top edge, wherever that is being held.
             let current = panel.frame

@@ -130,14 +130,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         guard let app = appToRead(for: .ask()) else { return }
         isReadingSelection = true
         Task { [weak self] in
-            let selection = await Selection.readIfAny(from: app)
+            var isOpen = false
+            let selection = await Selection.readIfAny(from: app) { origin in
+                // Don't make the user wait for a selection there may not be: it is added when it comes.
+                isOpen = true
+                self?.openQuestion(about: "", from: origin)
+            }
             guard let self else { return }
             self.isReadingSelection = false
+            // Closed or sent in the meantime: the selection has nothing to be added to.
+            if isOpen, !self.panel.isShown || self.session.phase != .asking { return }
             guard self.accepts(selection.text, for: .ask()) else { return }
-            self.origin = selection.origin
-            self.session.ask(about: selection.text, model: self.prefs.askModel, defaultModel: self.prefs.effectiveModel)
-            self.panel.show()
+            if isOpen {
+                self.session.attach(selection.text)
+            } else {
+                self.openQuestion(about: selection.text, from: selection.origin)
+            }
         }
+    }
+
+    private func openQuestion(about text: String, from origin: Selection.Origin) {
+        self.origin = origin
+        session.ask(about: text, model: prefs.askModel, defaultModel: prefs.effectiveModel)
+        panel.show()
     }
 
     private func submitQuestion() {
@@ -397,6 +412,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         observeDev("ask") { app, object in
             app.session.ask(about: object ?? "", model: app.prefs.askModel, defaultModel: app.prefs.effectiveModel)
             app.panel.show(takeFocus: false)
+        }
+        // The real thing, as ⌃⇧⌘ does it: reads the selection of the app in front and takes the keyboard.
+        observeDev("summon") { app, _ in
+            app.panel.panel.allowsKey = true
+            app.ask()
         }
         observeDev("submit") { app, object in
             app.session.question = object ?? ""
