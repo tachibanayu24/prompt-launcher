@@ -76,7 +76,7 @@ import Testing
         session.ask(about: "selected")
         session.question = "First?"
         await session.submitQuestion(defaultModel: "m")?.value
-        #expect(session.takesQuestion && session.question.isEmpty)
+        #expect(session.isConversation && session.question.isEmpty)
         session.question = "Second?"
         await session.submitQuestion(defaultModel: "m")?.value
         let expected: [ChatMessage] = [
@@ -92,26 +92,65 @@ import Testing
         #expect(generator.conversations.last == expected)
         // Another command starts from the text alone.
         await session.run(.translateToEnglish, on: session.source, defaultModel: "m").value
-        #expect(session.history.isEmpty && !session.takesQuestion)
+        #expect(session.history.isEmpty && !session.isConversation)
     }
 
-    @Test func aConversationIsShownFromItsLatestQuestion() {
-        let shown = ResultRenderer.conversation([Turn(question: "Q1", answer: "A1")], question: "Q2",
-                                                answer: NSAttributedString(string: "A2"), fontSize: 14)
-        #expect(shown.text.string == "Q1\nA1\n\nQ2\nA2")
-        #expect((shown.text.string as NSString).substring(with: shown.latest) == "Q2\n")
-    }
-
-    @Test func aSelectionThatComesLateJoinsWhatIsTyped() async {
+    @Test func aSelectionThatComesLateKeepsWhatIsTyped() async {
         let (session, generator) = makeSession()
         session.ask(about: "")
         session.question = "What is this?"
-        session.attach("selected")
+        session.ask(about: "selected")
         #expect(session.question == "What is this?" && session.source == "selected")
         await session.submitQuestion(defaultModel: "m")?.value
         #expect(generator.texts[0].contains("selected"))
-        session.attach("later still")
-        #expect(session.source == "selected")
+    }
+
+    @Test func aNewSubjectDropsTheConversationButNotTheDraft() async {
+        let (session, _) = makeSession()
+        session.ask(about: "one")
+        session.question = "First?"
+        await session.submitQuestion(defaultModel: "m")?.value
+        session.question = "draft"
+        session.ask(about: "two")
+        #expect(session.question == "draft" && session.source == "two" && !session.hasTranscript && session.history.isEmpty)
+    }
+
+    @Test func theNextQuestionCanBeTypedButNotSentWhileAnAnswerIsWritten() {
+        let (stream, _) = AsyncThrowingStream<AnswerChunk, Error>.makeStream()
+        let session = RunSession(generator: ScriptedGenerator { _ in stream })
+        session.ask(about: "")
+        session.question = "First?"
+        session.submitQuestion(defaultModel: "m")
+        session.question = "Second?"
+        #expect(!session.canSubmit && session.submitQuestion(defaultModel: "m") == nil)
+        #expect(session.question == "Second?" && session.command?.prompt == "First?")
+    }
+
+    @Test func stoppingBeforeTheFirstWordTakesTheQuestionBack() async throws {
+        let (stream, _) = AsyncThrowingStream<AnswerChunk, Error>.makeStream()
+        let session = RunSession(generator: ScriptedGenerator { $0 == "First?" ? RunSessionTests.yielding(["answer"]) : stream })
+        let image = try #require(AttachedImage(Self.picture()))
+        session.ask(about: "")
+        session.question = "First?"
+        await session.submitQuestion(defaultModel: "m")?.value
+        session.attach(image)
+        session.question = "Second?"
+        session.submitQuestion(defaultModel: "m")
+        session.stop()
+        #expect(session.question == "Second?" && session.images == [image])
+        #expect(session.phase == .done && session.output == "answer" && session.command?.prompt == "First?" && session.history.isEmpty)
+    }
+
+    @Test func stoppingLaterKeepsWhatWasWritten() async throws {
+        let (stream, feed) = AsyncThrowingStream<AnswerChunk, Error>.makeStream()
+        let session = RunSession(generator: ScriptedGenerator { _ in stream })
+        session.ask(about: "")
+        session.question = "First?"
+        session.submitQuestion(defaultModel: "m")
+        feed.yield(.text("half an answer "))
+        for _ in 0..<100 where session.output.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+        session.stop()
+        #expect(session.hasResult && session.output == "half an answer")
     }
 
     static func picture(width: Int = 40, height: Int = 20) -> Data {
@@ -201,5 +240,26 @@ import Testing
         session.clear()
         #expect(session.question.isEmpty && session.history.isEmpty)
         #expect(session.phase == .idle)
+    }
+}
+
+@Suite struct HeightSpringTests {
+    @Test func getsThereWithoutOvershooting() {
+        var spring = HeightSpring(100)
+        spring.target = 300
+        var values: [Double] = []
+        while !spring.isSettled, values.count < 200 { spring.step(1.0 / 120); values.append(spring.value) }
+        #expect(spring.value == 300 && values.count < 90)
+        #expect(zip(values, values.dropFirst()).allSatisfy { $0 <= $1 } && values.allSatisfy { $0 <= 300 })
+    }
+
+    @Test func keepsItsSpeedWhenTheTargetMoves() {
+        var spring = HeightSpring(100)
+        spring.target = 200
+        for _ in 0..<6 { spring.step(1.0 / 120) }
+        let speed = spring.velocity
+        spring.target = 260
+        spring.step(1.0 / 120)
+        #expect(spring.velocity >= speed)
     }
 }

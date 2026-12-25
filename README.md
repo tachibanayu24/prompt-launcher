@@ -24,7 +24,7 @@
 - **Give it back.** `Return` pastes the result over the selection, `⌘C` copies it, `Esc` closes. Your clipboard is put back afterwards, and the result only goes where the text was selected.
 - **Reads what you actually select.** Hard-wrapped terminal output is joined into sentences, logs keep their lines, and code, paths and URLs are left alone. Text that looks like an instruction is translated, not obeyed.
 - **Rendered, not dumped.** Markdown comes out as headings, lists, code blocks and real tables. Box-drawn terminal tables stay monospaced and aligned.
-- **Or just ask.** Press `⌃⇧⌘` together and let go, and type what you want: about the selected text, or about anything when nothing is selected. Keep typing below the answer to follow up.
+- **Or just ask.** Press `⌃⇧⌘` together and let go, and type what you want: about the selected text, or about anything when nothing is selected. Keep typing below the answer to follow up. The same keys put it away and bring it back as you left it, for five minutes.
 - **Text you can’t select.** The camera button next to the prompt picks a part of the screen, as `⌘⇧4` does, and sends it along: “translate this”, say. A picture on the clipboard goes in with `⌘V`.
 - **Your own commands.** A command is a name, a prompt and a shortcut. Add "Fix grammar" or "Summarize" in Settings; each can use its own model.
 - **Where you want it.** Drag the panel by its header; every display remembers its own spot.
@@ -72,10 +72,12 @@ If you rebuild the app now and then, run `./scripts/create-signing-identity.sh` 
 | | |
 |---|---|
 | `⌘⇧J` / `⌘⇧E` (configurable) | Translate the selection to Japanese / English |
-| `⌃⇧⌘` on their own (can be turned off) | Type a prompt; `Return` sends it, `⇧Return` breaks the line |
-| The other shortcut, while the panel is open | Run that command on the same text |
+| `⌃⇧⌘` on their own (can be turned off) | Open the conversation, or close it; `Return` sends a prompt, `⇧Return` breaks the line |
+| `⌘N` | New conversation |
+| `⌘.` | Stop the answer |
+| The other shortcut, while the panel is open | Run that command on the same text; the same shortcut closes it |
 | `Return` | Replace the selection with the result (without a selection, insert it) |
-| `⌘C` | Copy the result and close; with part of it selected, copy just that part |
+| `⌘C` | Copy the result and close (a conversation stays open); with part of it selected, copy just that part |
 | `⌘R` | Run it again |
 | `Esc`, or a click anywhere else | Close |
 | Drag the header | Move; snaps to the center and the screen edges, hold `⌘` to turn snapping off |
@@ -117,11 +119,13 @@ Sources/PromptLauncher/
   ModifierChord.swift    noticing ⌃⇧⌘ on their own
   Command.swift          commands, their prompts and storage
   Gemini.swift           the streaming API client
-  RunSession.swift       one command running over one text
+  RunSession.swift       one command running over one text, or a conversation
   Selection.swift        reading the selection, pasting the result
   PanelController.swift  the panel: showing, dragging, keys
+  HeightSpring.swift     the panel growing and shrinking with its content
   PanelPlacement.swift   where the panel sits on each display
   ResultView.swift       the panel's content
+  Typography.swift       the font and the space between lines
   ResultRenderer.swift   plain, preformatted and Markdown rendering
   SettingsView.swift     settings
   TextSafety.swift       limits and cleaning for text from outside

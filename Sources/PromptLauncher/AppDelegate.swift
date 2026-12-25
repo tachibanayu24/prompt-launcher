@@ -8,11 +8,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private let prefs = Preferences.shared
     private let keys = APIKeyStore.shared
     private let store = CommandStore()
-    private var session: RunSession!
+    /// The command that ran on a text; forgotten when the panel closes.
+    private var run: RunSession!
+    /// Questions and answers; kept for a while after the panel closes, and not touched by commands.
+    private var conversation: RunSession!
+    /// When the panel closed on the conversation.
+    private var conversationClosedAt: Date?
+    private static let conversationLifetime: TimeInterval = 5 * 60
     private var panel: PanelController!
     private var settingsWindow: NSWindow?
-    /// Where the text in the panel was selected: the only place its result may be pasted.
-    private var origin: Selection.Origin?
     /// Reading a selection takes a moment; a second press in that moment must not start a second read.
     private var isReadingSelection = false
     /// Between Return and the paste the run is kept, whatever closes the panel: a paste that can't happen
@@ -20,17 +24,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private var isPasting = false
     private var noSelectionNotice = 0
     private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-    private lazy var chordMonitor = ModifierChordMonitor { [weak self] in self?.ask() }
+    private lazy var chordMonitor = ModifierChordMonitor { [weak self] in self?.toggleConversation() }
     private var cancellables = Set<AnyCancellable>()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
         let keys = keys
-        session = RunSession(generator: GeminiClient(apiKey: { keys.key }))
-        panel = PanelController(session: session)
+        let gemini = GeminiClient(apiKey: { keys.key })
+        run = RunSession(generator: gemini)
+        conversation = RunSession(generator: gemini)
+        panel = PanelController(session: run)
         panel.actions = PanelActions(replace: { [weak self] in self?.replaceSelection() },
                                      submit: { [weak self] in self?.submitQuestion() },
                                      useModel: { [weak self] in self?.useModel($0) },
+                                     stop: { [weak self] in self?.stop() },
+                                     newConversation: { [weak self] in self?.newConversation() },
                                      capture: { [weak self] in self?.captureScreen() },
                                      copy: { [weak self] in self?.copyResult() },
                                      retry: { [weak self] in self?.retry() },
@@ -96,15 +104,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     // MARK: Running a command
 
     /// A command's shortcut or menu item: take the selection of the app in front and run the command on it.
-    /// With the panel already up, the command runs on the text that is in it (Japanese ↔ English, say).
+    /// With the panel already up, the command runs on the text that is in it (Japanese ↔ English, say), and the
+    /// command that is on screen closes it.
     private func trigger(_ id: String) {
         guard let command = store.command(id: id), !panel.isSuspended else { return }
-        if panel.isShown, !session.source.isEmpty {
-            session.run(command, on: session.source, defaultModel: prefs.effectiveModel)
-            return
+        if panel.isShown {
+            let shown = panel.session
+            if shown === run, shown.command?.id == id {
+                closePanel()
+                return
+            }
+            if !shown.source.isEmpty {
+                run.origin = shown.origin
+                start(command, on: shown.source)
+                return
+            }
+            // A question without a selection is on screen: the keyboard is ours, there is nothing to read.
+            if shown.isConversation { return }
         }
-        // A question without a selection is on screen: the keyboard is ours, there is nothing to read.
-        if panel.isShown, origin != nil { return }
         guard let app = appToRead(for: command) else { return }
         isReadingSelection = true
         Task { [weak self] in
@@ -116,75 +133,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                 return
             }
             guard self.accepts(selection.text, for: command) else { return }
-            self.origin = selection.origin
-            self.run(command, on: selection.text)
+            self.run.origin = selection.origin
+            self.start(command, on: selection.text)
         }
     }
 
-    /// Opens the panel to type a prompt, with the selection of the app in front if there is one. With the panel
-    /// already up, the next question is about the same text.
-    private func ask() {
-        if panel.isShown, origin != nil {
-            if session.phase != .asking { session.ask(about: session.source, model: prefs.askModel, defaultModel: prefs.effectiveModel) }
-            return
-        }
-        guard let app = appToRead(for: .ask()) else { return }
-        isReadingSelection = true
-        Task { [weak self] in
-            var isOpen = false
-            let selection = await Selection.readIfAny(from: app) { origin in
-                // Don't make the user wait for a selection there may not be: it is added when it comes.
-                isOpen = true
-                self?.openQuestion(about: "", from: origin)
-            }
-            guard let self else { return }
-            self.isReadingSelection = false
-            // Closed or sent in the meantime: the selection has nothing to be added to.
-            if isOpen, !self.panel.isShown || self.session.phase != .asking { return }
-            guard self.accepts(selection.text, for: .ask()) else { return }
-            if isOpen {
-                self.session.attach(selection.text)
-            } else {
-                self.openQuestion(about: selection.text, from: selection.origin)
-            }
-        }
+    private func start(_ command: PromptCommand, on text: String, takeFocus: Bool = true) {
+        run.run(command, on: text, defaultModel: prefs.effectiveModel)
+        showRun(takeFocus: takeFocus)
     }
 
-    private func openQuestion(about text: String, from origin: Selection.Origin) {
-        self.origin = origin
-        session.ask(about: text, model: prefs.askModel, defaultModel: prefs.effectiveModel)
-        panel.show()
-    }
-
-    private func submitQuestion() {
-        guard panel.isShown else { return }
-        session.submitQuestion(defaultModel: prefs.effectiveModel)
-    }
-
-    /// The camera button: the panel steps aside while a part of the screen is picked, and comes back with it.
-    private func captureScreen() {
-        guard panel.isShown, !panel.isSuspended, session.takesQuestion else { return }
-        guard ScreenCapture.isAllowed else {
-            // Out of the way of the system's dialog; macOS restarts the app once it is allowed.
-            closePanel()
-            ScreenCapture.requestAccess()
-            return
-        }
-        panel.suspend()
-        Task { [weak self] in
-            let image = await ScreenCapture.selectArea()
-            guard let self else { return }
-            if let image { self.session.attach(image) }
-            self.panel.resume()
-        }
+    private func showRun(takeFocus: Bool = true) {
+        if panel.isShown, panel.session === conversation { expireConversation() }
+        panel.show(run, takeFocus: takeFocus)
     }
 
     /// The app in front, when its selection can be read now.
     private func appToRead(for command: PromptCommand) -> NSRunningApplication? {
         guard Selection.isTrusted else {
             Selection.requestTrust()
-            session.fail(.needsAccessibility, command: command)
-            panel.show()
+            fail(.needsAccessibility, command: command)
             return nil
         }
         // Our own windows (Settings) hold nothing to work on.
@@ -195,35 +163,131 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     /// False, having said so, when the selection is too long to send.
     private func accepts(_ text: String, for command: PromptCommand) -> Bool {
         guard text.count > TextSafety.maxSelectionLength else { return true }
-        session.fail(.message("The selection is too long: \(text.count.formatted()) characters, and the limit is \(TextSafety.maxSelectionLength.formatted())."), command: command)
-        panel.show()
+        fail(.message("The selection is too long: \(text.count.formatted()) characters, and the limit is \(TextSafety.maxSelectionLength.formatted())."), command: command)
         return false
+    }
+
+    private func fail(_ failure: RunSession.Failure, command: PromptCommand, takeFocus: Bool = true) {
+        // Said by a session of its own, also about a question: the conversation is still there afterwards.
+        run.fail(failure, command: command.isQuestion ? nil : command)
+        showRun(takeFocus: takeFocus)
     }
 
     /// Nothing to work on: say so, then get out of the way.
     private func showNoSelection(for command: PromptCommand) {
-        session.fail(.noSelection, command: command)
-        panel.show()
+        fail(.noSelection, command: command)
         noSelectionNotice += 1
         let notice = noSelectionNotice
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) { [weak self] in
             // Still this notice: a later one gets its own time.
-            guard let self, self.noSelectionNotice == notice, self.session.phase == .failed(.noSelection) else { return }
+            guard let self, self.noSelectionNotice == notice, self.panel.session === self.run,
+                  self.run.phase == .failed(.noSelection) else { return }
             self.closePanel()
         }
     }
 
-    private func run(_ command: PromptCommand, on text: String, takeFocus: Bool = true) {
-        session.run(command, on: text, defaultModel: prefs.effectiveModel)
-        panel.show(takeFocus: takeFocus)
+    // MARK: Conversation
+
+    /// ⌃⇧⌘ opens the conversation where it was left, and closes it again. A selection it isn't about yet starts
+    /// a new one.
+    private func toggleConversation() {
+        guard !panel.isSuspended else { return }
+        if panel.isShown, panel.session === conversation {
+            closePanel()
+            return
+        }
+        if panel.isShown, !run.source.isEmpty {
+            showConversation(about: run.source, from: run.origin)
+            return
+        }
+        // Closed and opened again before the app has answered: its selection is still on the way.
+        if isReadingSelection, let origin = conversation.origin {
+            showConversation(about: "", from: origin)
+            return
+        }
+        guard let app = appToRead(for: .ask()) else { return }
+        isReadingSelection = true
+        Task { [weak self] in
+            var opened: Int?
+            let selection = await Selection.readIfAny(from: app) { origin in
+                // Don't make the user wait for a selection there may not be: it is added when it comes.
+                self?.showConversation(about: "", from: origin)
+                opened = self?.conversation.generation
+            }
+            guard let self else { return }
+            self.isReadingSelection = false
+            // Closed or sent in the meantime: the selection has nothing to be added to.
+            if let opened, !self.panel.isShown || self.conversation.generation != opened { return }
+            guard self.accepts(selection.text, for: .ask()) else { return }
+            self.showConversation(about: selection.text, from: selection.origin)
+        }
     }
 
-    private func retry() {
-        session.retry(defaultModel: prefs.effectiveModel)
+    private func showConversation(about text: String, from origin: Selection.Origin?, takeFocus: Bool = true) {
+        if let closed = conversationClosedAt, Date.now.timeIntervalSince(closed) >= Self.conversationLifetime { conversation.clear() }
+        conversationClosedAt = nil
+        if !conversation.isConversation || (!text.isEmpty && text != conversation.source) {
+            conversation.ask(about: text, model: prefs.askModel, defaultModel: prefs.effectiveModel)
+        }
+        conversation.origin = origin
+        conversation.replacesSelection = !text.isEmpty
+        panel.show(conversation, takeFocus: takeFocus)
+    }
+
+    /// ⌘N: a clean slate, in the same place.
+    private func newConversation() {
+        guard panel.isShown, !panel.isSuspended, panel.session === conversation else { return }
+        let origin = conversation.origin, replacesSelection = conversation.replacesSelection
+        conversation.clear()
+        showConversation(about: "", from: origin)
+        conversation.replacesSelection = replacesSelection
+    }
+
+    /// Nothing that was asked stays around for longer than it takes to come back to it.
+    private func expireConversation() {
+        let closedAt = Date.now
+        conversationClosedAt = closedAt
+        DispatchQueue.main.asyncAfter(wallDeadline: .now() + Self.conversationLifetime) { [weak self] in
+            guard let self, self.conversationClosedAt == closedAt else { return }
+            self.conversation.clear()
+        }
+    }
+
+    private func submitQuestion() {
+        guard panel.isShown, panel.session === conversation else { return }
+        conversation.submitQuestion(defaultModel: prefs.effectiveModel)
+    }
+
+    /// The camera button: the panel steps aside while a part of the screen is picked, and comes back with it.
+    private func captureScreen() {
+        guard panel.isShown, !panel.isSuspended, panel.session === conversation else { return }
+        guard ScreenCapture.isAllowed else {
+            // Out of the way of the system's dialog; macOS restarts the app once it is allowed.
+            closePanel()
+            ScreenCapture.requestAccess()
+            return
+        }
+        panel.suspend()
+        Task { [weak self] in
+            let image = await ScreenCapture.selectArea()
+            guard let self else { return }
+            if let image { self.conversation.attach(image) }
+            self.panel.resume()
+        }
+    }
+
+    // MARK: What can be done with a result
+
+    private func stop() {
+        let session = panel.session
+        session.stop()
+        // A command stopped before its first word has nothing to show.
+        if session.phase == .idle { closePanel() }
     }
 
     /// The model picked in the panel is kept for the command on screen, or for questions.
     private func useModel(_ model: String) {
+        let session = panel.session
         guard let command = session.command, panel.isShown, !isPasting else { return }
         if command.isQuestion {
             prefs.askModel = model
@@ -234,11 +298,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         session.use(model: model)
     }
 
+    private func retry() {
+        panel.session.retry(defaultModel: prefs.effectiveModel)
+    }
+
     /// Return: the result goes where the selection was — once, and only there.
     private func replaceSelection() {
-        guard session.hasResult, panel.isShown, !isPasting, let origin else { return }
+        let session = panel.session
+        guard session.hasResult, panel.isShown, !isPasting, let origin = session.origin else { return }
         let text = session.output
         isPasting = true
+        if session === conversation { expireConversation() }
         panel.hide { [weak self] in
             Task {
                 let pasted = await Selection.paste(text, into: origin)
@@ -249,7 +319,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                 } else {
                     // The keyboard has moved on: hand the result over instead of typing it somewhere else.
                     self.copyToClipboard(text)
-                    self.panel.show()
+                    self.conversationClosedAt = nil
+                    self.panel.show(session)
                     self.panel.showToast("Couldn’t paste there — copied instead")
                 }
             }
@@ -257,13 +328,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
 
     private func copyResult() {
+        let session = panel.session
         guard session.hasResult, panel.isShown else { return }
         let text = session.output
         copyToClipboard(text)
         panel.showToast("Copied")
+        // A conversation goes on.
+        guard session === run else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
             // Still the same result on screen: a new run in the meantime keeps its panel.
-            guard let self, self.session.output == text else { return }
+            guard let self, self.panel.session === self.run, self.run.output == text else { return }
             self.closePanel()
         }
     }
@@ -276,15 +350,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private func closePanel() {
         // Picking a part of the screen clicks outside of the panel; that doesn't close it.
         guard !panel.isSuspended else { return }
-        session.cancel()
+        if panel.isShown {
+            // An answer goes on being written while nobody looks; a command is over.
+            if panel.session === conversation { expireConversation() } else { run.cancel() }
+        }
         panel.hide { [weak self] in self?.forgetRun() }
     }
 
-    /// Nothing of a run outlives its panel: the selected text and the answer are dropped.
+    /// Nothing of a command outlives its panel: the selected text and the result are dropped.
     private func forgetRun() {
-        guard !panel.isShown, !isPasting else { return }
-        session.clear()
-        origin = nil
+        guard !panel.isShown || panel.session !== run, !isPasting else { return }
+        run.clear()
     }
 
     // MARK: Menus
@@ -328,6 +404,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         main.addItem(submenu: appMenu, title: "Prompt Launcher")
 
         let file = NSMenu(title: "File")
+        file.addItem(withTitle: "New Conversation", action: #selector(newConversationFromMenu), keyEquivalent: "n").target = self
         file.addItem(withTitle: "Retry", action: #selector(retryFromMenu), keyEquivalent: "r").target = self
         file.addItem(withTitle: "Close", action: #selector(closeWindow), keyEquivalent: "w").target = self
         main.addItem(submenu: file, title: "File")
@@ -361,8 +438,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
 
     @objc private func askFromMenu() {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { self.ask() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { self.toggleConversation() }
     }
+
+    @objc private func newConversationFromMenu() { newConversation() }
 
     @objc private func retryFromMenu() {
         guard panel.isShown else { return }
@@ -417,7 +496,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         observeDev("run") { app, object in
             let parts = (object ?? "").split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false)
             guard parts.count == 2, let command = app.store.command(id: String(parts[0])) else { return }
-            app.run(command, on: String(parts[1]), takeFocus: false)
+            app.start(command, on: String(parts[1]), takeFocus: false)
         }
         observeDev("fail") { app, object in
             let failure: RunSession.Failure = switch object {
@@ -426,24 +505,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             case "needsAccessibility": .needsAccessibility
             default: .message(object ?? "Something went wrong")
             }
-            app.session.fail(failure, command: app.store.commands.first)
-            app.panel.show(takeFocus: false)
+            guard let command = app.store.commands.first else { return }
+            app.fail(failure, command: command, takeFocus: false)
         }
         // The selected text, which may be empty; then the question typed about it.
         observeDev("ask") { app, object in
-            app.session.ask(about: object ?? "", model: app.prefs.askModel, defaultModel: app.prefs.effectiveModel)
-            app.panel.show(takeFocus: false)
+            app.showConversation(about: object ?? "", from: nil, takeFocus: false)
         }
         // The real thing, as ⌃⇧⌘ does it: reads the selection of the app in front and takes the keyboard.
         observeDev("summon") { app, _ in
             app.panel.panel.allowsKey = true
-            app.ask()
+            app.toggleConversation()
         }
         observeDev("submit") { app, object in
-            app.session.question = object ?? ""
+            app.conversation.question = object ?? ""
             app.submitQuestion()
         }
         observeDev("model") { app, object in app.useModel(object ?? "") }
+        observeDev("stop") { app, _ in app.stop() }
         observeDev("copy") { app, _ in app.copyResult() }
         observeDev("close") { app, _ in app.closePanel() }
         observeDev("settings") { app, _ in app.openSettings() }

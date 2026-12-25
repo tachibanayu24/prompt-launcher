@@ -15,7 +15,7 @@ Thanks for your interest! Issues and pull requests are welcome.
   ```
   Any local process can post these, which is why only the dev build listens.
 
-  `PromptLauncherDev.ask` (object: the selected text, or nothing) opens the panel to type a prompt, and `.submit` (object: the prompt) sends it. `.summon` does what `⌃⇧⌘` does, selection and keyboard included; it needs the terminal the dev app was started from to be allowed in Accessibility.
+  `PromptLauncherDev.ask` (object: the selected text, or nothing) opens the panel to type a prompt, and `.submit` (object: the prompt) sends it. `.stop` ends the answer. `.summon` does what `⌃⇧⌘` does, selection and keyboard included; it needs the terminal the dev app was started from to be allowed in Accessibility.
 
   `PromptLauncherDev.fail` (object: `missingKey`, `noSelection`, `needsAccessibility` or a message), `.copy`, `.close` and `.settings` work the same way.
 

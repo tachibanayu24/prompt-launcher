@@ -55,33 +55,11 @@ enum TextShape: Equatable {
 
 /// Turns a result into the styled text the panel shows.
 enum ResultRenderer {
-    /// A conversation as one text, and where its latest question is.
-    static func conversation(_ history: [Turn], question: String, answer: NSAttributedString, fontSize: CGFloat) -> (text: NSAttributedString, latest: NSRange) {
-        let text = NSMutableAttributedString()
-        func add(question: String, answer: NSAttributedString) -> NSRange {
-            if text.length > 0 { text.append(NSAttributedString(string: "\n\n", attributes: [.font: NSFont.systemFont(ofSize: fontSize)])) }
-            let start = text.length
-            let paragraph = NSMutableParagraphStyle()
-            paragraph.paragraphSpacing = fontSize * 0.5
-            text.append(NSAttributedString(string: question + "\n", attributes: [
-                .font: NSFont.systemFont(ofSize: fontSize, weight: .semibold), .foregroundColor: NSColor.secondaryLabelColor, .paragraphStyle: paragraph,
-            ]))
-            let range = NSRange(location: start, length: text.length - start)
-            text.append(answer)
-            return range
-        }
-        for turn in history {
-            _ = add(question: turn.question, answer: render(turn.answer, shape: TextShape(of: turn.answer), fontSize: fontSize))
-        }
-        let latest = add(question: question, answer: answer)
-        return (text, latest)
-    }
-
     static func render(_ text: String, shape: TextShape, fontSize: CGFloat, color: NSColor = .labelColor) -> NSAttributedString {
         switch shape {
         case .plain:
             return NSAttributedString(string: text, attributes: [
-                .font: NSFont.systemFont(ofSize: fontSize), .foregroundColor: color, .paragraphStyle: prose(),
+                .font: Typography.font(fontSize), .foregroundColor: color, .paragraphStyle: prose(fontSize: fontSize),
             ])
         case .preformatted:
             return NSAttributedString(string: text, attributes: [
@@ -93,9 +71,9 @@ enum ResultRenderer {
         }
     }
 
-    static func prose(spacing: CGFloat = 0) -> NSMutableParagraphStyle {
+    static func prose(fontSize: CGFloat, spacing: CGFloat = 0) -> NSMutableParagraphStyle {
         let style = NSMutableParagraphStyle()
-        style.lineSpacing = 3
+        style.lineSpacing = Typography.lineSpacing(fontSize)
         style.paragraphSpacing = spacing
         return style
     }
@@ -199,13 +177,17 @@ struct MarkdownRenderer {
             textTable.layoutAlgorithm = .automaticLayoutAlgorithm
             textTable.collapsesBorders = true
             textTable.hidesEmptyCells = false
+            // At the full width the line down the right falls just outside and is not drawn.
+            textTable.setContentWidth(99.8, type: .percentageValueType)
             context.tables[cell.identity] = textTable
             return textTable
         }()
         let block = NSTextTableBlock(table: textTable, startingRow: cell.row, rowSpan: 1, startingColumn: cell.column, columnSpan: 1)
         block.setWidth(0.5, type: .absoluteValueType, for: .border)
         block.setBorderColor(MarkdownRenderer.rule)
-        block.setWidth(5, type: .absoluteValueType, for: .padding)
+        // The space between lines comes after each line, the last one too: less padding below evens it out.
+        block.setWidth(8, type: .absoluteValueType, for: .padding)
+        block.setWidth(5, type: .absoluteValueType, for: .padding, edge: .maxY)
         block.setWidth(9, type: .absoluteValueType, for: .padding, edge: .minX)
         block.setWidth(9, type: .absoluteValueType, for: .padding, edge: .maxX)
         if cell.header { block.backgroundColor = MarkdownRenderer.codeBackground }
@@ -213,7 +195,7 @@ struct MarkdownRenderer {
     }
 
     private func appendEmptyCell(_ cell: TableCell, to out: NSMutableAttributedString, _ context: inout Context) {
-        let style = ResultRenderer.prose()
+        let style = ResultRenderer.prose(fontSize: fontSize)
         style.textBlocks = [tableBlock(for: cell, &context)]
         out.append(NSAttributedString(string: "\n", attributes: [.font: NSFont.systemFont(ofSize: fontSize), .paragraphStyle: style]))
     }
@@ -282,9 +264,9 @@ struct MarkdownRenderer {
             }
         }
 
-        let style = ResultRenderer.prose(spacing: 8)
+        let style = ResultRenderer.prose(fontSize: fontSize, spacing: 12)
         var textBlocks: [NSTextBlock] = []
-        var font = NSFont.systemFont(ofSize: fontSize)
+        var font = Typography.font(fontSize)
         var textColor = color
         let body = NSMutableAttributedString()
 
@@ -339,6 +321,7 @@ struct MarkdownRenderer {
         if let cell {
             textBlocks.append(tableBlock(for: cell, &context))
             style.paragraphSpacing = 0
+            style.lineSpacing = 3
             if cell.column < cell.columns.count {
                 switch cell.columns[cell.column].alignment {
                 case .center: style.alignment = .center
@@ -346,14 +329,14 @@ struct MarkdownRenderer {
                 default: style.alignment = .left
                 }
             }
-            if cell.header { font = .systemFont(ofSize: fontSize, weight: .semibold) }
+            if cell.header { font = Typography.font(fontSize, weight: .semibold) }
         }
 
         if let level = headerLevel {
             let sizes: [CGFloat] = [7, 4, 2, 1, 0, 0]
-            font = .systemFont(ofSize: fontSize + sizes[min(max(level, 1), 6) - 1], weight: level <= 2 ? .bold : .semibold)
-            style.paragraphSpacingBefore = out.length == 0 ? 0 : 10
-            style.paragraphSpacing = 6
+            font = Typography.font(fontSize + sizes[min(max(level, 1), 6) - 1], weight: level <= 2 ? .bold : .semibold)
+            style.paragraphSpacingBefore = out.length == 0 ? 0 : 14
+            style.paragraphSpacing = 7
         }
 
         // Lists: a marker hanging in the indent, once per item.
@@ -363,17 +346,17 @@ struct MarkdownRenderer {
             style.firstLineHeadIndent = indent - MarkdownRenderer.listIndent
             style.headIndent = indent
             style.tabStops = [NSTextTab(textAlignment: .left, location: indent)]
-            style.paragraphSpacing = 3
+            style.paragraphSpacing = 5
             if context.markedItems.insert(item.identity).inserted {
                 var marker = item.ordered ? "\(item.ordinal)." : "•"
-                var markerColor = color.blended(withFraction: 0.45, of: .clear) ?? color
+                var markerColor = color.blended(withFraction: 0.25, of: .clear) ?? color
                 // Task items keep their text marker out of the way: drawn as a box instead.
                 if let first = runs.first {
                     let head = String(parsed[first.range].characters)
                     if head.hasPrefix("[ ] ") { marker = "☐" } else if head.hasPrefix("[x] ") || head.hasPrefix("[X] ") { marker = "☑"; markerColor = .controlAccentColor }
                 }
                 body.append(NSAttributedString(string: marker + "\t", attributes: [
-                    .font: item.ordered ? NSFont.monospacedDigitSystemFont(ofSize: fontSize, weight: .regular) : NSFont.systemFont(ofSize: fontSize),
+                    .font: item.ordered ? NSFont.monospacedDigitSystemFont(ofSize: fontSize, weight: .regular) : NSFont.systemFont(ofSize: fontSize, weight: .heavy),
                     .foregroundColor: markerColor,
                 ]))
             } else {
