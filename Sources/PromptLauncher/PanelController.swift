@@ -185,7 +185,20 @@ final class PanelController: NSObject {
         let isReturn = Int(event.keyCode) == kVK_Return || Int(event.keyCode) == kVK_ANSI_KeypadEnter
         if event.isARepeat, isReturn { return true }
         let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
-        if session.phase == .asking { return handleKeyDownWhileAsking(event, isReturn: isReturn, modifiers: modifiers) }
+        if session.takesQuestion {
+            let field = panel.firstResponder as? NSTextView
+            // An input method is composing (Japanese, say): Return and Esc are for its candidates.
+            if field?.hasMarkedText() == true { return false }
+            if isReturn, modifiers == [.shift], let field, field.isEditable {
+                field.insertNewlineIgnoringFieldEditor(nil)
+                return true
+            }
+            // With nothing typed below an answer, Return is about the answer, as for any command.
+            if isReturn, modifiers.isEmpty, session.phase == .asking || !session.question.isBlank {
+                actions.submit()
+                return true
+            }
+        }
         switch (Int(event.keyCode), modifiers) {
         case (kVK_Return, []), (kVK_ANSI_KeypadEnter, []):
             actions.replace()
@@ -199,25 +212,6 @@ final class PanelController: NSObject {
             // With part of the result selected, ⌘C copies that part, as anywhere else.
             if let text = panel.firstResponder as? NSTextView, text.selectedRange().length > 0 { return false }
             actions.copy()
-            return true
-        }
-    }
-
-    /// The keys belong to the question field, except for sending it, a line break in it, and closing.
-    private func handleKeyDownWhileAsking(_ event: NSEvent, isReturn: Bool, modifiers: NSEvent.ModifierFlags) -> Bool {
-        let field = panel.firstResponder as? NSTextView
-        // An input method is composing (Japanese, say): Return and Esc are for its candidates.
-        if field?.hasMarkedText() == true { return false }
-        switch (isReturn, modifiers) {
-        case (true, []):
-            actions.submit()
-            return true
-        case (true, [.shift]):
-            field?.insertNewlineIgnoringFieldEditor(nil)
-            return true
-        default:
-            guard Int(event.keyCode) == kVK_Escape, modifiers.isEmpty else { return false }
-            actions.close()
             return true
         }
     }

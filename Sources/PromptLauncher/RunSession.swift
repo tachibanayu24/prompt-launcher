@@ -38,7 +38,9 @@ final class RunSession: ObservableObject {
     @Published private(set) var output = ""
     @Published private(set) var phase: Phase = .idle
     @Published private(set) var stats: Stats?
-    /// What is being typed while the phase is `asking`.
+    /// The questions before the one on screen, with their answers.
+    @Published private(set) var history: [Turn] = []
+    /// What is being typed while `takesQuestion`.
     @Published var question = ""
 
     private let generator: TextGenerator
@@ -54,6 +56,9 @@ final class RunSession: ObservableObject {
 
     var hasResult: Bool { phase == .done && !output.isEmpty }
 
+    /// Whether there is a field to type in: for the first question, or for the next one below an answer.
+    var takesQuestion: Bool { phase == .asking || (hasResult && command?.isQuestion == true) }
+
     private static let updateInterval: Duration = .milliseconds(80)
 
     @discardableResult
@@ -66,12 +71,13 @@ final class RunSession: ObservableObject {
         self.model = model
         source = text
         output = ""
+        if !command.isQuestion { history = [] }
         stats = nil
         phase = .running
         let startedAt = ContinuousClock.now
         let tag = makeTag()
-        let request = Prompt.request(for: command, on: text, tag: tag)
-        let stream = generator.stream(model: model, system: request.system, text: request.user)
+        let request = Prompt.request(for: command, on: text, after: history, tag: tag)
+        let stream = generator.stream(model: model, system: request.system, messages: request.messages)
         let task = Task { [weak self] in
             do {
                 // Every change of the output lays the whole text out again: the words are handed over a dozen
@@ -133,8 +139,12 @@ final class RunSession: ObservableObject {
     /// Runs what the user typed; nil when there is nothing to run.
     @discardableResult
     func submitQuestion(defaultModel: String) -> Task<Void, Never>? {
-        guard phase == .asking, !question.isBlank else { return nil }
-        return run(.ask(question, model: command?.model ?? ""), on: source, defaultModel: defaultModel)
+        guard takesQuestion, !question.isBlank else { return nil }
+        if hasResult, let command { history.append(Turn(question: command.prompt, answer: output)) }
+        // Only what is sent leaves the field: a rerun keeps a question that is half typed.
+        let command = PromptCommand.ask(question, model: command?.model ?? "")
+        question = ""
+        return run(command, on: source, defaultModel: defaultModel)
     }
 
     /// Runs the same text through the same command again.
@@ -148,6 +158,7 @@ final class RunSession: ObservableObject {
         self.command = command
         source = ""
         output = ""
+        history = []
         phase = .failed(failure)
     }
 
@@ -166,6 +177,7 @@ final class RunSession: ObservableObject {
         source = ""
         output = ""
         question = ""
+        history = []
         stats = nil
         phase = .idle
     }

@@ -7,7 +7,7 @@ Please report vulnerabilities privately through [GitHub's security advisories](h
 - **Your Gemini API key.** Stored in the login keychain and sent only to Google, in a request header. It is not written to preferences, logs or caches.
 - **The text you select.** Sent to the Gemini API with the command's prompt, kept in memory while the panel is open and dropped when it closes. Requests go through a session with no cache, cookies or credential store, so neither the text nor the answer is written to disk. Selections over 20,000 characters are refused.
 - **Your clipboard, briefly.** Apps that don't expose their selection are sent `⌘C`, and `Return` pastes with `⌘V`. What was on the clipboard before is put back, unless you copied something else in the meantime — then yours is kept. The text the app places there is marked transient and local, which clipboard managers and Universal Clipboard are asked to respect.
-- **The Accessibility permission.** Used to read the selected text of the frontmost app, to check that the keyboard is still where the text was selected, and to send those two keystrokes.
+- **The Accessibility permission.** Used to read the selected text of the frontmost app, to check that the keyboard is still where the text was selected, and to send those two keystrokes. While “Ask” is on it also covers a listen-only event tap that notices `⌃⇧⌘` pressed on their own: it looks at the modifiers and at whether anything else was pressed, never at which key, and keeps nothing.
 
 The only network traffic is to `generativelanguage.googleapis.com`. Google's handling of what you send depends on your API plan; see the [Gemini API terms](https://ai.google.dev/gemini-api/terms).
 

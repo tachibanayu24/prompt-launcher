@@ -23,6 +23,13 @@ enum ModelCatalog {
     }
 }
 
+/// One message of what is sent; a conversation is several, taking turns.
+struct ChatMessage: Equatable {
+    enum Role: String { case user, model }
+    var role: Role
+    var text: String
+}
+
 /// A piece of a streamed answer.
 enum AnswerChunk: Equatable {
     case text(String)
@@ -31,7 +38,7 @@ enum AnswerChunk: Equatable {
 
 /// Something that turns a prompt and a text into streamed output.
 protocol TextGenerator {
-    func stream(model: String, system: String, text: String) -> AsyncThrowingStream<AnswerChunk, Error>
+    func stream(model: String, system: String, messages: [ChatMessage]) -> AsyncThrowingStream<AnswerChunk, Error>
 }
 
 struct GeminiError: LocalizedError, Equatable {
@@ -82,7 +89,7 @@ final class GeminiClient: TextGenerator, @unchecked Sendable {
         self.transport = transport
     }
 
-    func stream(model: String, system: String, text: String) -> AsyncThrowingStream<AnswerChunk, Error> {
+    func stream(model: String, system: String, messages: [ChatMessage]) -> AsyncThrowingStream<AnswerChunk, Error> {
         AsyncThrowingStream { continuation in
             let task = Task {
                 do {
@@ -94,7 +101,7 @@ final class GeminiClient: TextGenerator, @unchecked Sendable {
                     var variants = known.map { [$0] } ?? Thinking.allCases
                     while !variants.isEmpty {
                         let variant = variants.removeFirst()
-                        let response = try await transport(Self.request(model: model, system: system, text: text, thinking: variant, key: key))
+                        let response = try await transport(Self.request(model: model, system: system, messages: messages, thinking: variant, key: key))
                         guard response.status == 200 else {
                             var body = ""
                             for try await line in response.lines { body += line + "\n" }
@@ -156,12 +163,12 @@ final class GeminiClient: TextGenerator, @unchecked Sendable {
         }
     }
 
-    static func request(model: String, system: String, text: String, thinking: Thinking, key: String) -> URLRequest {
+    static func request(model: String, system: String, messages: [ChatMessage], thinking: Thinking, key: String) -> URLRequest {
         var generation: [String: Any] = ["temperature": 0]
         if let config = thinking.config { generation["thinkingConfig"] = config }
         let body: [String: Any] = [
             "systemInstruction": ["parts": [["text": system]]],
-            "contents": [["role": "user", "parts": [["text": text]]]],
+            "contents": messages.map { ["role": $0.role.rawValue, "parts": [["text": $0.text]]] },
             "generationConfig": generation,
         ]
         var request = URLRequest(url: URL(string: "https://generativelanguage.googleapis.com/v1beta/models/\(model):streamGenerateContent?alt=sse")!)

@@ -55,6 +55,28 @@ enum TextShape: Equatable {
 
 /// Turns a result into the styled text the panel shows.
 enum ResultRenderer {
+    /// A conversation as one text, and where its latest question is.
+    static func conversation(_ history: [Turn], question: String, answer: NSAttributedString, fontSize: CGFloat) -> (text: NSAttributedString, latest: NSRange) {
+        let text = NSMutableAttributedString()
+        func add(question: String, answer: NSAttributedString) -> NSRange {
+            if text.length > 0 { text.append(NSAttributedString(string: "\n\n", attributes: [.font: NSFont.systemFont(ofSize: fontSize)])) }
+            let start = text.length
+            let paragraph = NSMutableParagraphStyle()
+            paragraph.paragraphSpacing = fontSize * 0.5
+            text.append(NSAttributedString(string: question + "\n", attributes: [
+                .font: NSFont.systemFont(ofSize: fontSize, weight: .semibold), .foregroundColor: NSColor.secondaryLabelColor, .paragraphStyle: paragraph,
+            ]))
+            let range = NSRange(location: start, length: text.length - start)
+            text.append(answer)
+            return range
+        }
+        for turn in history {
+            _ = add(question: turn.question, answer: render(turn.answer, shape: TextShape(of: turn.answer), fontSize: fontSize))
+        }
+        let latest = add(question: question, answer: answer)
+        return (text, latest)
+    }
+
     static func render(_ text: String, shape: TextShape, fontSize: CGFloat, color: NSColor = .labelColor) -> NSAttributedString {
         switch shape {
         case .plain:
