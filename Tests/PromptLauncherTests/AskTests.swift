@@ -102,6 +102,18 @@ import Testing
         #expect((shown.text.string as NSString).substring(with: shown.latest) == "Q2\n")
     }
 
+    @Test func aSelectionThatComesLateJoinsWhatIsTyped() async {
+        let (session, generator) = makeSession()
+        session.ask(about: "")
+        session.question = "What is this?"
+        session.attach("selected")
+        #expect(session.question == "What is this?" && session.source == "selected")
+        await session.submitQuestion(defaultModel: "m")?.value
+        #expect(generator.texts[0].contains("selected"))
+        session.attach("later still")
+        #expect(session.source == "selected")
+    }
+
     @Test func anEmptyQuestionIsNotSent() {
         let (session, generator) = makeSession()
         session.ask(about: "selected")

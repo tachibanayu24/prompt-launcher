@@ -36,11 +36,16 @@ enum Selection {
 
     /// Like `read`, for when a selection is welcome but not needed: the text is empty without one. An app that
     /// says nothing is selected is believed, so it isn't sent a ⌘C it can only beep at.
-    static func readIfAny(from app: NSRunningApplication) async -> (text: String, origin: Origin) {
+    ///
+    /// Many apps answer a ⌘C only when there is a selection, so the lack of one takes the full wait to know.
+    /// `onWait` is called, once, when the answer isn't there at once: the ⌘C has reached the app by then, and the
+    /// keyboard may go elsewhere.
+    static func readIfAny(from app: NSRunningApplication, onWait: (Origin) -> Void) async -> (text: String, origin: Origin) {
         if let element = focusedElement(of: app), let text = selectedText(of: element) {
             return (text.isBlank ? "" : text, Origin(pid: app.processIdentifier, element: element))
         }
-        return (await copySelection() ?? "", Origin(pid: app.processIdentifier, element: nil))
+        let origin = Origin(pid: app.processIdentifier, element: nil)
+        return (await copySelection(onWait: { onWait(origin) }) ?? "", origin)
     }
 
     /// Pastes `text` over the selection it was made from, then puts the clipboard back. Returns false, having
@@ -88,15 +93,18 @@ enum Selection {
 
     // MARK: Clipboard
 
-    private static func copySelection() async -> String? {
+    private static func copySelection(onWait: () -> Void = {}) async -> String? {
         let pasteboard = NSPasteboard.general
         let saved = Snapshot(pasteboard)
         let before = pasteboard.changeCount
         guard await waitForModifiersToClear() else { return nil }
         press("c", fallback: kVK_ANSI_C)
-        for _ in 0..<35 {
+        for attempt in 1...35 {
             try? await Task.sleep(for: .milliseconds(20))
-            guard pasteboard.changeCount != before else { continue }
+            guard pasteboard.changeCount != before else {
+                if attempt == 4 { onWait() }
+                continue
+            }
             let copied = pasteboard.changeCount
             let text = pasteboard.string(forType: .string)
             if pasteboard.changeCount == copied { saved.restore(to: pasteboard) }

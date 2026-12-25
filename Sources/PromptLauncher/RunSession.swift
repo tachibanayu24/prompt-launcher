@@ -136,6 +136,12 @@ final class RunSession: ObservableObject {
         phase = .asking
     }
 
+    /// Adds the selected text to a question that is being typed already.
+    func attach(_ text: String) {
+        guard phase == .asking, source.isEmpty else { return }
+        source = text
+    }
+
     /// Runs what the user typed; nil when there is nothing to run.
     @discardableResult
     func submitQuestion(defaultModel: String) -> Task<Void, Never>? {

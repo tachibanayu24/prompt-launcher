@@ -16,6 +16,12 @@ struct PanelFocusTests {
             controller.show()
             try await Task.sleep(for: .milliseconds(300))
             #expect((controller.panel.firstResponder as? NSTextView)?.isEditable == true)
+            // Whatever its height, the window is as tall as its content: a shorter one cuts the header off.
+            for question in ["one", "one\ntwo\nthree", "one"] {
+                session.question = question
+                try await Task.sleep(for: .milliseconds(100))
+                #expect(controller.panel.contentView?.frame.size == controller.panel.frame.size)
+            }
             controller.hide { session.clear() }
             try await Task.sleep(for: .milliseconds(300))
         }
