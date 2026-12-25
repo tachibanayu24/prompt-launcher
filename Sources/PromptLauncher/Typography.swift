@@ -6,10 +6,17 @@ import SwiftUI
 enum Typography {
     /// Next to SF Pro on dark glass the Japanese the system picks looks heavy: Hiragino Sans W3 matches it. Only
     /// where Japanese is what the user reads, since Chinese has the same characters in other shapes.
-    private static let prefersJapanese: Bool = {
-        let cjk = Locale.preferredLanguages.first { $0.hasPrefix("ja") || $0.hasPrefix("zh") || $0.hasPrefix("ko") }
-        return cjk?.hasPrefix("ja") == true
-    }()
+    private static let prefersJapanese = prefersJapanese(systemLanguages)
+
+    static func prefersJapanese(_ languages: [String]) -> Bool {
+        languages.first { $0.hasPrefix("ja") || $0.hasPrefix("zh") || $0.hasPrefix("ko") }?.hasPrefix("ja") == true
+    }
+
+    /// The Mac's languages, not the app's: with the app itself set to English, `Locale.preferredLanguages` is English only.
+    static var systemLanguages: [String] {
+        CFPreferencesCopyValue("AppleLanguages" as CFString, kCFPreferencesAnyApplication, kCFPreferencesCurrentUser,
+                               kCFPreferencesAnyHost) as? [String] ?? Locale.preferredLanguages
+    }
 
     static func font(_ size: CGFloat, weight: NSFont.Weight = .regular) -> NSFont {
         let system = NSFont.systemFont(ofSize: size, weight: weight)

@@ -166,3 +166,12 @@ import Testing
         #expect(ResultRenderer.render("a\nb", shape: .plain, fontSize: 14).string == "a\nb")
     }
 }
+
+@Suite struct TypographyTests {
+    @Test func japaneseTypeIsForThoseWhoReadJapanese() {
+        #expect(Typography.prefersJapanese(["ja-JP"]))
+        #expect(Typography.prefersJapanese(["en-JP", "ja-JP"]))
+        #expect(!Typography.prefersJapanese(["en-US"]))
+        #expect(!Typography.prefersJapanese(["zh-Hans-CN", "ja-JP"]))
+    }
+}
