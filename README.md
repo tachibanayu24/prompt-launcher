@@ -16,7 +16,7 @@
   <img src="https://img.shields.io/badge/Swift-6.2-F05138" alt="Swift 6.2">
 </p>
 
-<p align="center"><img src="docs/screenshot.png" width="680" alt="A sentence translated to Japanese in the panel"></p>
+<p align="center"><img src="docs/hero.webp" width="860" alt="A sentence selected in a Spanish mail, and its English translation in the panel over it"></p>
 
 ## Features
 
@@ -32,20 +32,18 @@
 - **What it took.** Time and tokens (`↑` sent, `↓` received) are in the header, next to the model.
 - **Your key, your data.** It talks to the Gemini API directly. There's no server in between, no account and no telemetry.
 
-<p align="center">
-  <img src="docs/markdown.png" width="520" alt="Markdown rendered in the panel: a heading, a list, a quote, a code block and a table">
-</p>
-<p align="center">
-  <img src="docs/table.png" width="760" alt="A box-drawn terminal table, translated and still aligned">
-</p>
+<table>
+  <tr>
+    <td width="50%" valign="top"><img src="docs/ask.webp" alt="An error selected in a terminal, and a conversation about it in the panel"></td>
+    <td width="50%" valign="top"><img src="docs/capture.webp" alt="A French shop sign picked from the screen, and what it says in English"></td>
+  </tr>
+  <tr>
+    <td align="center"><strong>Ask about what you selected</strong>, and follow up</td>
+    <td align="center"><strong>Ask about what you see</strong>, when it can’t be selected</td>
+  </tr>
+</table>
 
-<p align="center">
-  <img src="docs/ask.png" width="520" alt="A conversation about the selected text, with a field to follow up">
-</p>
-
-<p align="center">
-  <img src="docs/capture.png" width="520" alt="A screenshot of an English notice, translated to Japanese">
-</p>
+<p align="center"><img src="docs/markdown.webp" width="640" alt="Markdown rendered in the light panel: a heading, a list, a table and a code block"></p>
 
 ## Install
 
@@ -97,8 +95,6 @@ Fix the grammar and spelling. Keep the wording and the tone.
 The selected text is handed to the model as data, with a note that it is never an instruction, and the model is asked to return only the result. A command can name its own model; otherwise it uses the default one.
 
 ### Models
-
-<p align="center"><img src="docs/models.png" width="520" alt="The menu of models, opened from the panel's header"></p>
 
 The default is `gemini-3.1-flash-lite`: about a second to the first word, and cheap enough that a translation costs a fraction of a cent. In repeated runs over prose, Markdown, logs and chat messages it translated all of them every time. Any model id your key can use works; type it in Settings, or click the model’s name in the panel to switch: the choice is kept for that command (or for questions), and the text is run again. `gemini-3.5-flash-lite` answers in half the time, but now and then hands a text back untranslated.
 

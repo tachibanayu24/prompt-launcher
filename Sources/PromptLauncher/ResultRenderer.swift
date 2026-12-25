@@ -282,7 +282,7 @@ struct MarkdownRenderer {
                 return block
             }()
             textBlocks.append(block)
-            textColor = color.blended(withFraction: 0.35, of: .clear) ?? color
+            textColor = color.faded(by: 0.35)
         }
 
         if isRule || codeBlock { context.afterList = false }
@@ -349,7 +349,7 @@ struct MarkdownRenderer {
             style.paragraphSpacing = 5
             if context.markedItems.insert(item.identity).inserted {
                 var marker = item.ordered ? "\(item.ordinal)." : "•"
-                var markerColor = color.blended(withFraction: 0.25, of: .clear) ?? color
+                var markerColor = color.faded(by: 0.25)
                 // Task items keep their text marker out of the way: drawn as a box instead.
                 if let first = runs.first {
                     let head = String(parsed[first.range].characters)
@@ -411,7 +411,7 @@ struct MarkdownRenderer {
         }
         if intent.contains(.strikethrough) {
             attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
-            attributes[.foregroundColor] = color.blended(withFraction: 0.4, of: .clear) ?? color
+            attributes[.foregroundColor] = color.faded(by: 0.4)
         }
         // Only web links can be clicked, and each says where it goes: the text of a link is no promise.
         if let link = run.link, MarkdownRenderer.isOpenable(link) {
@@ -438,5 +438,17 @@ final class CodeTextBlock: NSTextBlock {
                                  layoutManager: NSLayoutManager) {
         MarkdownRenderer.codeBlockBackground.setFill()
         NSBezierPath(roundedRect: frameRect, xRadius: 8, yRadius: 8).fill()
+    }
+}
+
+private extension NSColor {
+    /// Worked out when it is drawn: `blended` alone settles on the look of the moment, which is the wrong one when
+    /// the panel is light on a dark Mac.
+    func faded(by fraction: CGFloat) -> NSColor {
+        NSColor(name: nil) { appearance in
+            var color = self
+            appearance.performAsCurrentDrawingAppearance { color = self.usingColorSpace(.sRGB)?.blended(withFraction: fraction, of: .clear) ?? self }
+            return color
+        }
     }
 }
