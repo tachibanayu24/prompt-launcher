@@ -32,9 +32,9 @@ extension PromptCommand {
     private static let askID = "ask"
 
     /// A one-off command: what the user typed is its prompt, and it needs no selected text.
-    static func ask(_ question: String = "") -> PromptCommand {
+    static func ask(_ question: String = "", model: String = "") -> PromptCommand {
         let question = question.trimmingCharacters(in: .whitespacesAndNewlines)
-        return PromptCommand(id: askID, name: question.isEmpty ? "Ask" : question, prompt: question)
+        return PromptCommand(id: askID, name: question.isEmpty ? "Ask" : question, prompt: question, model: model)
     }
 
     var isQuestion: Bool { id == Self.askID }

@@ -61,8 +61,7 @@ final class RunSession: ObservableObject {
         task?.cancel()
         generation += 1
         let generation = generation
-        let own = command.model.trimmingCharacters(in: .whitespacesAndNewlines)
-        let model = own.isEmpty ? defaultModel : own
+        let model = Self.model(for: command, defaultModel: defaultModel)
         self.command = command
         self.model = model
         source = text
@@ -106,10 +105,27 @@ final class RunSession: ObservableObject {
         return task
     }
 
+    private static func model(for command: PromptCommand, defaultModel: String) -> String {
+        let own = command.model.trimmingCharacters(in: .whitespacesAndNewlines)
+        return own.isEmpty ? defaultModel : own
+    }
+
+    /// Switches what is on screen to another model: a run is done over with it, a question yet to be sent
+    /// will go to it.
+    func use(model: String) {
+        guard var command, model != self.model else { return }
+        command.model = model
+        self.command = command
+        self.model = model
+        if phase != .asking { retry(defaultModel: model) }
+    }
+
     /// Asks the user what to do with `text`, which may be empty.
-    func ask(about text: String) {
+    func ask(about text: String, model: String = "", defaultModel: String = "") {
         clear()
-        command = .ask()
+        let command = PromptCommand.ask(model: model)
+        self.command = command
+        self.model = Self.model(for: command, defaultModel: defaultModel)
         source = text
         phase = .asking
     }
@@ -118,7 +134,7 @@ final class RunSession: ObservableObject {
     @discardableResult
     func submitQuestion(defaultModel: String) -> Task<Void, Never>? {
         guard phase == .asking, !question.isBlank else { return nil }
-        return run(.ask(question), on: source, defaultModel: defaultModel)
+        return run(.ask(question, model: command?.model ?? ""), on: source, defaultModel: defaultModel)
     }
 
     /// Runs the same text through the same command again.

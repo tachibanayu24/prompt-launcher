@@ -82,6 +82,27 @@ import Testing
         #expect(generator.texts.isEmpty)
     }
 
+    @Test func switchingTheModelWaitsForTheQuestionOrRunsItAgain() async {
+        let (session, generator) = makeSession()
+        session.ask(about: "", defaultModel: "light")
+        #expect(session.model == "light")
+        session.use(model: "heavy")
+        #expect(session.phase == .asking && generator.texts.isEmpty)
+        session.question = "Why?"
+        await session.submitQuestion(defaultModel: "light")?.value
+        #expect(session.model == "heavy")
+        session.use(model: "other")
+        #expect(session.phase == .running && session.model == "other")
+        #expect(generator.texts == ["Why?", "Why?"])
+    }
+
+    @Test func aModelTypedByHandIsAmongTheChoices() {
+        #expect(ModelCatalog.choices(current: "gemini-x").first == "gemini-x")
+        #expect(ModelCatalog.choices(current: ModelCatalog.ids[2]) == ModelCatalog.ids)
+        #expect(ModelCatalog.ids.contains(Preferences.defaultModel))
+        #expect(ModelCatalog.ids.allSatisfy(GeminiClient.isValidModel))
+    }
+
     @Test func clearingForgetsTheQuestion() {
         let (session, _) = makeSession()
         session.ask(about: "selected")

@@ -34,6 +34,9 @@ final class Preferences: ObservableObject {
     /// Whether ⌃⇧⌘ on its own opens the panel to type a prompt.
     @Published var asksOnChord: Bool { didSet { defaults.set(asksOnChord, forKey: "asksOnChord") } }
 
+    /// The model questions go to; empty = the default one.
+    @Published var askModel: String { didSet { defaults.set(askModel, forKey: "askModel") } }
+
     static let textSizeRange: ClosedRange<Double> = 11...20
     static let defaultTextSize: Double = 14
     /// The cheapest current model that translated every test text, every time, and never took selected text
@@ -50,6 +53,7 @@ final class Preferences: ObservableObject {
         theme = ThemeMode(rawValue: defaults.string(forKey: "theme") ?? "") ?? .system
         textSize = defaults.object(forKey: "textSize") as? Double ?? Preferences.defaultTextSize
         asksOnChord = defaults.object(forKey: "asksOnChord") as? Bool ?? true
+        askModel = defaults.string(forKey: "askModel") ?? ""
         model = defaults.string(forKey: "model") ?? Preferences.defaultModel
     }
 }
