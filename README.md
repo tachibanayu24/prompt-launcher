@@ -24,7 +24,7 @@
 - **Give it back.** `Return` pastes the result over the selection, `⌘C` copies it, `Esc` closes. Your clipboard is put back afterwards, and the result only goes where the text was selected.
 - **Reads what you actually select.** Hard-wrapped terminal output is joined into sentences, logs keep their lines, and code, paths and URLs are left alone. Text that looks like an instruction is translated, not obeyed.
 - **Rendered, not dumped.** Markdown comes out as headings, lists, code blocks and real tables. Box-drawn terminal tables stay monospaced and aligned.
-- **Or just ask.** Press `⌃⇧⌘` together and let go, and type what you want: about the selected text, or about anything when nothing is selected.
+- **Or just ask.** Press `⌃⇧⌘` together and let go, and type what you want: about the selected text, or about anything when nothing is selected. Keep typing below the answer to follow up.
 - **Your own commands.** A command is a name, a prompt and a shortcut. Add "Fix grammar" or "Summarize" in Settings; each can use its own model.
 - **Where you want it.** Drag the panel by its header; every display remembers its own spot.
 - **Liquid Glass**, in light and dark, from crystal clear to tinted.
@@ -39,7 +39,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/ask.png" width="520" alt="The panel with a field to type a prompt, above the selected text">
+  <img src="docs/ask.png" width="520" alt="A conversation about the selected text, with a field to follow up">
 </p>
 
 ## Install
@@ -90,6 +90,8 @@ Fix the grammar and spelling. Keep the wording and the tone.
 The selected text is handed to the model as data, with a note that it is never an instruction, and the model is asked to return only the result. A command can name its own model; otherwise it uses the default one.
 
 ### Models
+
+<p align="center"><img src="docs/models.png" width="520" alt="The menu of models, opened from the panel's header"></p>
 
 The default is `gemini-3.1-flash-lite`: about a second to the first word, and cheap enough that a translation costs a fraction of a cent. In repeated runs over prose, Markdown, logs and chat messages it translated all of them every time. Any model id your key can use works; type it in Settings, or click the model’s name in the panel to switch: the choice is kept for that command (or for questions), and the text is run again. `gemini-3.5-flash-lite` answers in half the time, but now and then hands a text back untranslated.
 

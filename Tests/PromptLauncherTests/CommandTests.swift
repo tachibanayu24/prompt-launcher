@@ -69,13 +69,17 @@ import Testing
 final class ScriptedGenerator: TextGenerator, @unchecked Sendable {
     private let streams: @Sendable (String) -> AsyncThrowingStream<AnswerChunk, Error>
     private(set) var systems: [String] = []
+    /// The last message of each request.
     private(set) var texts: [String] = []
+    private(set) var conversations: [[ChatMessage]] = []
 
     init(_ streams: @escaping @Sendable (String) -> AsyncThrowingStream<AnswerChunk, Error>) { self.streams = streams }
 
-    func stream(model: String, system: String, text: String) -> AsyncThrowingStream<AnswerChunk, Error> {
+    func stream(model: String, system: String, messages: [ChatMessage]) -> AsyncThrowingStream<AnswerChunk, Error> {
         systems.append(system)
+        let text = messages.last?.text ?? ""
         texts.append(text)
+        conversations.append(messages)
         return streams(text)
     }
 }

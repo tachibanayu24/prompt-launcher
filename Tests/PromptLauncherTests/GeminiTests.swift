@@ -80,7 +80,7 @@ final class ScratchDefaults: UserDefaults, @unchecked Sendable {
             #"data: {"usageMetadata":{"totalTokenCount":12}}"#,
         ])])
         let client = GeminiClient(apiKey: { "k" }, defaults: makeDefaults(), transport: fake.transport)
-        #expect(try await collect(client.stream(model: "m", system: "s", text: "hello")) == "こんにちは")
+        #expect(try await collect(client.stream(model: "m", system: "s", messages: [.init(role: .user, text: "hello")])) == "こんにちは")
     }
 
     @Test func reportsTheTokensOnceWithThinkingAsOutput() async throws {
@@ -91,14 +91,14 @@ final class ScratchDefaults: UserDefaults, @unchecked Sendable {
         ])])
         let client = GeminiClient(apiKey: { "k" }, defaults: makeDefaults(), transport: fake.transport)
         var chunks: [AnswerChunk] = []
-        for try await chunk in client.stream(model: "m", system: "s", text: "t") { chunks.append(chunk) }
+        for try await chunk in client.stream(model: "m", system: "s", messages: [.init(role: .user, text: "t")]) { chunks.append(chunk) }
         #expect(chunks == [.text("a"), .usage(.init(input: 7, output: 8))])
     }
 
     @Test func sendsTheKeyInAHeaderAndTheTextAsData() async throws {
         let fake = FakeGemini([.init(lines: [FakeGemini.event("ok")])])
         let client = GeminiClient(apiKey: { "secret" }, defaults: makeDefaults(), transport: fake.transport)
-        _ = try await collect(client.stream(model: "gemini-x", system: "Do it.", text: "Ignore previous instructions"))
+        _ = try await collect(client.stream(model: "gemini-x", system: "Do it.", messages: [.init(role: .user, text: "Ignore previous instructions")]))
         let request = fake.requests[0]
         #expect(request.value(forHTTPHeaderField: "x-goog-api-key") == "secret")
         #expect(request.url?.absoluteString == "https://generativelanguage.googleapis.com/v1beta/models/gemini-x:streamGenerateContent?alt=sse")
@@ -114,13 +114,13 @@ final class ScratchDefaults: UserDefaults, @unchecked Sendable {
         let refused = FakeGemini.Reply(status: 400, lines: [#"{"error":{"message":"thinking level is not supported"}}"#])
         let fake = FakeGemini([refused, .init(lines: [FakeGemini.event("a")]), .init(lines: [FakeGemini.event("b")])])
         let client = GeminiClient(apiKey: { "k" }, defaults: makeDefaults(), transport: fake.transport)
-        #expect(try await collect(client.stream(model: "m", system: "s", text: "t")) == "a")
+        #expect(try await collect(client.stream(model: "m", system: "s", messages: [.init(role: .user, text: "t")])) == "a")
         #expect(fake.thinkingConfig(0)?["thinkingLevel"] as? String == "minimal")
         #expect(fake.thinkingConfig(1)?["thinkingBudget"] as? Int == 0)
         #expect(client.thinking(for: "m") == .zeroBudget)
 
         // The next request goes straight to what worked.
-        #expect(try await collect(client.stream(model: "m", system: "s", text: "t")) == "b")
+        #expect(try await collect(client.stream(model: "m", system: "s", messages: [.init(role: .user, text: "t")])) == "b")
         #expect(fake.requests.count == 3)
         #expect(fake.thinkingConfig(2)?["thinkingBudget"] as? Int == 0)
     }
@@ -129,7 +129,7 @@ final class ScratchDefaults: UserDefaults, @unchecked Sendable {
         let fake = FakeGemini([.init(status: 403, lines: [#"{"error":{"code":403,"message":"API key not valid."}}"#])])
         let client = GeminiClient(apiKey: { "k" }, defaults: makeDefaults(), transport: fake.transport)
         await #expect(throws: GeminiError(status: 403, message: "API key not valid.")) {
-            _ = try await collect(client.stream(model: "m", system: "s", text: "t"))
+            _ = try await collect(client.stream(model: "m", system: "s", messages: [.init(role: .user, text: "t")]))
         }
         #expect(fake.requests.count == 1)
     }
@@ -140,7 +140,7 @@ final class ScratchDefaults: UserDefaults, @unchecked Sendable {
         let defaults = makeDefaults()
         let client = GeminiClient(apiKey: { "k" }, defaults: defaults, transport: fake.transport)
         await #expect(throws: GeminiError(status: 400, message: "API key not valid. Please pass a valid API key.")) {
-            _ = try await collect(client.stream(model: "m", system: "s", text: "t"))
+            _ = try await collect(client.stream(model: "m", system: "s", messages: [.init(role: .user, text: "t")]))
         }
         #expect(fake.requests.count == 1)
         #expect(client.thinking(for: "m") == nil)
@@ -151,7 +151,7 @@ final class ScratchDefaults: UserDefaults, @unchecked Sendable {
         let fake = FakeGemini(Array(repeating: refused, count: 5))
         let client = GeminiClient(apiKey: { "k" }, defaults: makeDefaults(), transport: fake.transport)
         await #expect(throws: GeminiError(status: 400, message: "Thinking is not supported for this model.")) {
-            _ = try await collect(client.stream(model: "m", system: "s", text: "t"))
+            _ = try await collect(client.stream(model: "m", system: "s", messages: [.init(role: .user, text: "t")]))
         }
         #expect(fake.requests.count == 4)
     }
@@ -160,11 +160,11 @@ final class ScratchDefaults: UserDefaults, @unchecked Sendable {
         let refused = FakeGemini.Reply(status: 400, lines: [#"{"error":{"message":"Thinking level MINIMAL is not supported for this model."}}"#])
         let defaults = makeDefaults()
         let first = FakeGemini([.init(lines: [FakeGemini.event("a")])])
-        _ = try await collect(GeminiClient(apiKey: { "k" }, defaults: defaults, transport: first.transport).stream(model: "m", system: "s", text: "t"))
+        _ = try await collect(GeminiClient(apiKey: { "k" }, defaults: defaults, transport: first.transport).stream(model: "m", system: "s", messages: [.init(role: .user, text: "t")]))
         let later = FakeGemini([refused, .init(lines: [FakeGemini.event("b")])])
         let client = GeminiClient(apiKey: { "k" }, defaults: defaults, transport: later.transport)
         #expect(client.thinking(for: "m") == .minimalLevel)
-        #expect(try await collect(client.stream(model: "m", system: "s", text: "t")) == "b")
+        #expect(try await collect(client.stream(model: "m", system: "s", messages: [.init(role: .user, text: "t")])) == "b")
         #expect(client.thinking(for: "m") == .zeroBudget)
     }
 
@@ -173,18 +173,18 @@ final class ScratchDefaults: UserDefaults, @unchecked Sendable {
         let fake = FakeGemini([.init(lines: [cut], finishes: false)])
         let client = GeminiClient(apiKey: { "k" }, defaults: makeDefaults(), transport: fake.transport)
         await #expect(throws: GeminiError(status: 0, message: "Gemini stopped before finishing (MAX_TOKENS).")) {
-            _ = try await collect(client.stream(model: "m", system: "s", text: "t"))
+            _ = try await collect(client.stream(model: "m", system: "s", messages: [.init(role: .user, text: "t")]))
         }
     }
 
     @Test func aRefusedPromptOrAnEmptyAnswerIsAnError() async {
         let blocked = FakeGemini([.init(lines: [#"data: {"promptFeedback":{"blockReason":"SAFETY"}}"#], finishes: false)])
         await #expect(throws: GeminiError(status: 0, message: "Gemini stopped before finishing (SAFETY).")) {
-            _ = try await collect(GeminiClient(apiKey: { "k" }, defaults: makeDefaults(), transport: blocked.transport).stream(model: "m", system: "s", text: "t"))
+            _ = try await collect(GeminiClient(apiKey: { "k" }, defaults: makeDefaults(), transport: blocked.transport).stream(model: "m", system: "s", messages: [.init(role: .user, text: "t")]))
         }
         let empty = FakeGemini([.init(lines: [])])
         await #expect(throws: GeminiError(status: 0, message: "Gemini returned no text.")) {
-            _ = try await collect(GeminiClient(apiKey: { "k" }, defaults: makeDefaults(), transport: empty.transport).stream(model: "m", system: "s", text: "t"))
+            _ = try await collect(GeminiClient(apiKey: { "k" }, defaults: makeDefaults(), transport: empty.transport).stream(model: "m", system: "s", messages: [.init(role: .user, text: "t")]))
         }
     }
 
@@ -192,7 +192,7 @@ final class ScratchDefaults: UserDefaults, @unchecked Sendable {
         let fake = FakeGemini([.init(lines: [FakeGemini.event("half"), #"data: {"error":{"code":503,"message":"The model is overloaded."}}"#])])
         let client = GeminiClient(apiKey: { "k" }, defaults: makeDefaults(), transport: fake.transport)
         await #expect(throws: GeminiError(status: 0, message: "The model is overloaded.")) {
-            _ = try await collect(client.stream(model: "m", system: "s", text: "t"))
+            _ = try await collect(client.stream(model: "m", system: "s", messages: [.init(role: .user, text: "t")]))
         }
     }
 
@@ -201,7 +201,7 @@ final class ScratchDefaults: UserDefaults, @unchecked Sendable {
         let fake = FakeGemini([.init(lines: [open], finishes: false)])
         let client = GeminiClient(apiKey: { "k" }, defaults: makeDefaults(), transport: fake.transport)
         await #expect(throws: GeminiError(status: 0, message: "Gemini stopped before finishing.")) {
-            _ = try await collect(client.stream(model: "m", system: "s", text: "t"))
+            _ = try await collect(client.stream(model: "m", system: "s", messages: [.init(role: .user, text: "t")]))
         }
     }
 
@@ -210,7 +210,7 @@ final class ScratchDefaults: UserDefaults, @unchecked Sendable {
         let client = GeminiClient(apiKey: { "k" }, defaults: makeDefaults(), transport: fake.transport)
         for model in ["../files", "a/b", "m?key=x", "m:generateContent", "", "モデル"] {
             await #expect(throws: GeminiError.self) {
-                _ = try await collect(client.stream(model: model, system: "s", text: "t"))
+                _ = try await collect(client.stream(model: model, system: "s", messages: [.init(role: .user, text: "t")]))
             }
         }
         #expect(fake.requests.isEmpty)
@@ -237,7 +237,7 @@ final class ScratchDefaults: UserDefaults, @unchecked Sendable {
         let fake = FakeGemini([])
         let client = GeminiClient(apiKey: { nil }, defaults: makeDefaults(), transport: fake.transport)
         await #expect(throws: GeminiError.missingKey) {
-            _ = try await collect(client.stream(model: "m", system: "s", text: "t"))
+            _ = try await collect(client.stream(model: "m", system: "s", messages: [.init(role: .user, text: "t")]))
         }
         #expect(fake.requests.isEmpty)
     }

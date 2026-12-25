@@ -73,25 +73,32 @@ struct ResultView: View {
     @ViewBuilder private var content: some View {
         switch session.phase {
         case .asking:
-            QuestionView(question: $session.question, source: session.source, fontSize: prefs.textSize)
+            QuestionView(question: $session.question, placeholder: "Ask anything", source: session.source, fontSize: prefs.textSize)
+                .padding(.vertical, 2)
         case .failed(let failure):
             FailureView(failure: failure, actions: actions)
         default:
             // Until the first words arrive the selected text (or the question, without one) stands in, dimmed:
             // the panel opens at its size.
-            let waiting = session.phase == .running && session.output.isEmpty
+            // In a conversation the question itself is there already.
+            let waiting = session.phase == .running && session.output.isEmpty && session.history.isEmpty
             let standIn = session.source.isEmpty ? session.command?.prompt ?? "" : session.source
             let text = waiting ? standIn : session.output
             // The stand-in is shown as it is: only an answer is rendered.
             let shape: TextShape = waiting ? (TextShape.isPreformatted(text) ? .preformatted : .plain) : TextShape(of: text)
-            ResultText(content: .init(text: text, shape: shape, fontSize: prefs.textSize, dimmed: waiting), height: $textHeight)
+            ResultText(content: .init(history: session.history, question: session.command?.prompt ?? "", text: text, shape: shape,
+                                      fontSize: prefs.textSize, dimmed: waiting), height: $textHeight)
                 .frame(height: min(max(textHeight, 22), maxTextHeight))
                 .padding(.vertical, 12)
+            if session.takesQuestion {
+                Divider().opacity(0.6)
+                QuestionView(question: $session.question, placeholder: "Ask a follow-up", source: "", fontSize: prefs.textSize - 2)
+            }
         }
     }
 
     @ViewBuilder private var footer: some View {
-        if session.phase == .asking {
+        if session.phase == .asking || (session.takesQuestion && !session.question.isBlank) {
             Divider().opacity(0.6)
             HStack {
                 Spacer()
@@ -120,13 +127,14 @@ struct ResultView: View {
 /// Where a question is typed, above the selected text it is about.
 private struct QuestionView: View {
     @Binding var question: String
+    var placeholder: String
     var source: String
     var fontSize: CGFloat
     @FocusState private var isFocused: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            TextField("Ask anything", text: $question, axis: .vertical)
+            TextField(placeholder, text: $question, axis: .vertical)
                 .textFieldStyle(.plain)
                 .font(.system(size: fontSize + 2))
                 .lineLimit(1...8)
@@ -143,7 +151,7 @@ private struct QuestionView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 16)
-        .padding(.vertical, 14)
+        .padding(.vertical, 12)
     }
 }
 
@@ -251,6 +259,9 @@ private struct FailureView: View {
 private struct ResultText: NSViewRepresentable {
     /// What is shown. Rendering it is the expensive part, so it happens only when this changes.
     struct Content: Equatable {
+        /// What was asked and answered before `question`; without it the text is shown alone.
+        var history: [Turn]
+        var question: String
         var text: String
         var shape: TextShape
         var fontSize: CGFloat
@@ -265,7 +276,7 @@ private struct ResultText: NSViewRepresentable {
     @Binding var height: CGFloat
 
     /// Box-drawn text is not wrapped: it scrolls sideways instead.
-    private var unwrapped: Bool { content.shape == .preformatted }
+    private var unwrapped: Bool { content.shape == .preformatted && content.history.isEmpty }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -310,8 +321,18 @@ private struct ResultText: NSViewRepresentable {
         // The view stays at the top while the text streams in: a translation is read from its first line.
         if context.coordinator.shown != content {
             context.coordinator.shown = content
-            textView.textStorage?.setAttributedString(ResultRenderer.render(
-                content.text, shape: content.shape, fontSize: content.fontSize, color: content.dimmed ? .tertiaryLabelColor : .labelColor))
+            let answer = ResultRenderer.render(content.text, shape: content.shape, fontSize: content.fontSize,
+                                               color: content.dimmed ? .tertiaryLabelColor : .labelColor)
+            if content.history.isEmpty {
+                textView.textStorage?.setAttributedString(answer)
+            } else {
+                let conversation = ResultRenderer.conversation(content.history, question: content.question, answer: answer, fontSize: content.fontSize)
+                textView.textStorage?.setAttributedString(conversation.text)
+                // The latest question goes to the top, its answer below it.
+                layout.ensureLayout(for: container)
+                let line = layout.boundingRect(forGlyphRange: layout.glyphRange(forCharacterRange: conversation.latest, actualCharacterRange: nil), in: container)
+                DispatchQueue.main.async { textView.scroll(NSPoint(x: 0, y: line.minY)) }
+            }
         }
 
         layout.ensureLayout(for: container)
