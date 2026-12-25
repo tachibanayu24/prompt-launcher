@@ -34,6 +34,15 @@ enum Selection {
         return (text, Origin(pid: app.processIdentifier, element: nil))
     }
 
+    /// Like `read`, for when a selection is welcome but not needed: the text is empty without one. An app that
+    /// says nothing is selected is believed, so it isn't sent a ⌘C it can only beep at.
+    static func readIfAny(from app: NSRunningApplication) async -> (text: String, origin: Origin) {
+        if let element = focusedElement(of: app), let text = selectedText(of: element) {
+            return (text.isBlank ? "" : text, Origin(pid: app.processIdentifier, element: element))
+        }
+        return (await copySelection() ?? "", Origin(pid: app.processIdentifier, element: nil))
+    }
+
     /// Pastes `text` over the selection it was made from, then puts the clipboard back. Returns false, having
     /// touched nothing, when the keyboard is no longer where the selection was read (another app, another
     /// field): a result must never land somewhere the user didn't choose.

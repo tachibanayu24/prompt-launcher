@@ -20,6 +20,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private var isPasting = false
     private var noSelectionNotice = 0
     private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+    private lazy var chordMonitor = ModifierChordMonitor { [weak self] in self?.ask() }
     private var cancellables = Set<AnyCancellable>()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -28,6 +29,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         session = RunSession(generator: GeminiClient(apiKey: { keys.key }))
         panel = PanelController(session: session)
         panel.actions = PanelActions(replace: { [weak self] in self?.replaceSelection() },
+                                     submit: { [weak self] in self?.submitQuestion() },
                                      copy: { [weak self] in self?.copyResult() },
                                      retry: { [weak self] in self?.retry() },
                                      openSettings: { [weak self] in self?.openSettings() },
@@ -47,6 +49,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             .receive(on: DispatchQueue.main)
             .sink { [weak self] theme in self?.settingsWindow?.appearance = theme.appearance }
             .store(in: &cancellables)
+        // Not in dev builds, like the other shortcuts.
+        if !AppInfo.isDevBuild {
+            prefs.$asksOnChord
+                .receive(on: DispatchQueue.main)
+                .sink { [weak self] enabled in self?.chordMonitor.isEnabled = enabled }
+                .store(in: &cancellables)
+        }
         installDevHooks()
 
         // First run: the key is the one thing that can't have a default.
@@ -92,14 +101,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             session.run(command, on: session.source, defaultModel: prefs.effectiveModel)
             return
         }
-        guard Selection.isTrusted else {
-            Selection.requestTrust()
-            session.fail(.needsAccessibility, command: command)
-            panel.show()
-            return
-        }
-        // Our own windows (Settings) hold nothing to work on.
-        guard let app = NSWorkspace.shared.frontmostApplication, app != .current, !isReadingSelection else { return }
+        // A question without a selection is on screen: the keyboard is ours, there is nothing to read.
+        if panel.isShown, origin != nil { return }
+        guard let app = appToRead(for: command) else { return }
         isReadingSelection = true
         Task { [weak self] in
             let selection = await Selection.read(from: app)
@@ -109,14 +113,56 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                 self.showNoSelection(for: command)
                 return
             }
-            guard selection.text.count <= TextSafety.maxSelectionLength else {
-                self.session.fail(.message("The selection is too long: \(selection.text.count.formatted()) characters, and the limit is \(TextSafety.maxSelectionLength.formatted())."), command: command)
-                self.panel.show()
-                return
-            }
+            guard self.accepts(selection.text, for: command) else { return }
             self.origin = selection.origin
             self.run(command, on: selection.text)
         }
+    }
+
+    /// Opens the panel to type a prompt, with the selection of the app in front if there is one. With the panel
+    /// already up, the next question is about the same text.
+    private func ask() {
+        if panel.isShown, origin != nil {
+            if session.phase != .asking { session.ask(about: session.source) }
+            return
+        }
+        guard let app = appToRead(for: .ask()) else { return }
+        isReadingSelection = true
+        Task { [weak self] in
+            let selection = await Selection.readIfAny(from: app)
+            guard let self else { return }
+            self.isReadingSelection = false
+            guard self.accepts(selection.text, for: .ask()) else { return }
+            self.origin = selection.origin
+            self.session.ask(about: selection.text)
+            self.panel.show()
+        }
+    }
+
+    private func submitQuestion() {
+        guard panel.isShown else { return }
+        session.submitQuestion(defaultModel: prefs.effectiveModel)
+    }
+
+    /// The app in front, when its selection can be read now.
+    private func appToRead(for command: PromptCommand) -> NSRunningApplication? {
+        guard Selection.isTrusted else {
+            Selection.requestTrust()
+            session.fail(.needsAccessibility, command: command)
+            panel.show()
+            return nil
+        }
+        // Our own windows (Settings) hold nothing to work on.
+        guard let app = NSWorkspace.shared.frontmostApplication, app != .current, !isReadingSelection else { return nil }
+        return app
+    }
+
+    /// False, having said so, when the selection is too long to send.
+    private func accepts(_ text: String, for command: PromptCommand) -> Bool {
+        guard text.count > TextSafety.maxSelectionLength else { return true }
+        session.fail(.message("The selection is too long: \(text.count.formatted()) characters, and the limit is \(TextSafety.maxSelectionLength.formatted())."), command: command)
+        panel.show()
+        return false
     }
 
     /// Nothing to work on: say so, then get out of the way.
@@ -210,6 +256,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     func menuNeedsUpdate(_ menu: NSMenu) {
         guard menu === statusItem.menu else { return }
         menu.removeAllItems()
+        menu.addItem(withTitle: "Ask…", action: #selector(askFromMenu), keyEquivalent: "").target = self
         for command in store.commands {
             let item = menu.addItem(withTitle: command.name, action: #selector(runFromMenu(_:)), keyEquivalent: "")
             item.representedObject = command.id
@@ -262,6 +309,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         guard let id = sender.representedObject as? String else { return }
         // Let the menu close first, so the keyboard is back with the app that holds the selection.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { self.trigger(id) }
+    }
+
+    @objc private func askFromMenu() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { self.ask() }
     }
 
     @objc private func retryFromMenu() {
@@ -328,6 +379,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             }
             app.session.fail(failure, command: app.store.commands.first)
             app.panel.show(takeFocus: false)
+        }
+        // The selected text, which may be empty; then the question typed about it.
+        observeDev("ask") { app, object in
+            app.session.ask(about: object ?? "")
+            app.panel.show(takeFocus: false)
+        }
+        observeDev("submit") { app, object in
+            app.session.question = object ?? ""
+            app.submitQuestion()
         }
         observeDev("copy") { app, _ in app.copyResult() }
         observeDev("close") { app, _ in app.closePanel() }

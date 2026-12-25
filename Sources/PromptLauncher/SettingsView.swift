@@ -49,6 +49,13 @@ struct SettingsView: View {
             }
 
             Section("Commands") {
+                Toggle(isOn: $prefs.asksOnChord) {
+                    HStack {
+                        Text("Ask")
+                        Spacer()
+                        Text(ModifierChord.label).foregroundStyle(.secondary)
+                    }
+                }
                 ForEach(store.commands) { command in
                     HStack {
                         Text(command.name.isEmpty ? "Untitled" : command.name)

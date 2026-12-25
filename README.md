@@ -24,6 +24,7 @@
 - **Give it back.** `Return` pastes the result over the selection, `⌘C` copies it, `Esc` closes. Your clipboard is put back afterwards, and the result only goes where the text was selected.
 - **Reads what you actually select.** Hard-wrapped terminal output is joined into sentences, logs keep their lines, and code, paths and URLs are left alone. Text that looks like an instruction is translated, not obeyed.
 - **Rendered, not dumped.** Markdown comes out as headings, lists, code blocks and real tables. Box-drawn terminal tables stay monospaced and aligned.
+- **Or just ask.** Press `⌃⇧⌘` together and let go, and type what you want: about the selected text, or about anything when nothing is selected.
 - **Your own commands.** A command is a name, a prompt and a shortcut. Add "Fix grammar" or "Summarize" in Settings; each can use its own model.
 - **Where you want it.** Drag the panel by its header; every display remembers its own spot.
 - **Liquid Glass**, in light and dark, from crystal clear to tinted.
@@ -34,6 +35,10 @@
 </p>
 <p align="center">
   <img src="docs/table.png" width="760" alt="A box-drawn terminal table, translated and still aligned">
+</p>
+
+<p align="center">
+  <img src="docs/ask.png" width="520" alt="The panel with a field to type a prompt, above the selected text">
 </p>
 
 ## Install
@@ -51,7 +56,7 @@ The app lives in the menu bar, with no Dock icon. It is ad-hoc signed, so build 
 ## Set up
 
 1. **API key.** Settings opens on first launch. Paste a key from [Google AI Studio](https://aistudio.google.com/apikey); it is stored in your login keychain.
-2. **Accessibility.** The first time you run a command, macOS asks to allow Prompt Launcher in *System Settings → Privacy & Security → Accessibility*. It needs this to read the selected text and to paste the result.
+2. **Accessibility.** The first time you run a command, macOS asks to allow Prompt Launcher in *System Settings → Privacy & Security → Accessibility*. It needs this to read the selected text, to paste the result and to notice `⌃⇧⌘`.
 
 Rebuilding the app changes its ad-hoc signature, so macOS asks for both again: allow the keychain prompt, and in Accessibility remove the old entry and add the new one.
 
@@ -60,8 +65,9 @@ Rebuilding the app changes its ad-hoc signature, so macOS asks for both again: a
 | | |
 |---|---|
 | `⌘⇧J` / `⌘⇧E` (configurable) | Translate the selection to Japanese / English |
+| `⌃⇧⌘` on their own (can be turned off) | Type a prompt; `Return` sends it, `⇧Return` breaks the line |
 | The other shortcut, while the panel is open | Run that command on the same text |
-| `Return` | Replace the selection with the result |
+| `Return` | Replace the selection with the result (without a selection, insert it) |
 | `⌘C` | Copy the result and close; with part of it selected, copy just that part |
 | `⌘R` | Run it again |
 | `Esc`, or a click anywhere else | Close |
@@ -97,6 +103,7 @@ Thinking is turned down to the lowest setting each model accepts, since a short 
 ```
 Sources/PromptLauncher/
   AppDelegate.swift      menus, shortcuts, running a command
+  ModifierChord.swift    noticing ⌃⇧⌘ on their own
   Command.swift          commands, their prompts and storage
   Gemini.swift           the streaming API client
   RunSession.swift       one command running over one text

@@ -28,7 +28,36 @@ extension PromptCommand {
     ]
 }
 
+extension PromptCommand {
+    private static let askID = "ask"
+
+    /// A one-off command: what the user typed is its prompt, and it needs no selected text.
+    static func ask(_ question: String = "") -> PromptCommand {
+        let question = question.trimmingCharacters(in: .whitespacesAndNewlines)
+        return PromptCommand(id: askID, name: question.isEmpty ? "Ask" : question, prompt: question)
+    }
+
+    var isQuestion: Bool { id == Self.askID }
+}
+
 enum Prompt {
+    /// What goes to the model: the instructions, and the message they are about.
+    static func request(for command: PromptCommand, on text: String, tag: String) -> (system: String, user: String) {
+        guard command.isQuestion else { return (system(for: command, tag: tag), user(text, tag: tag)) }
+        guard !text.isEmpty else { return (answering, command.prompt) }
+        return (system(for: command, tag: tag) + "\n\n" + answeringAboutText, user(text, tag: tag))
+    }
+
+    private static let answering = """
+        Answer the request directly and concisely, in the language it is written in unless it asks for another. \
+        Output only the answer — no preface and no closing remarks.
+        """
+
+    private static let answeringAboutText = """
+        If the task rewrites the text, keep the language of the text unless told otherwise. If it asks something \
+        about the text, answer concisely in the language the task is written in.
+        """
+
     /// Appended to every command, so no selected text can pass for instructions.
     static func frame(tag: String) -> String {
         """
