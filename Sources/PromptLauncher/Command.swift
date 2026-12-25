@@ -63,7 +63,8 @@ enum Prompt {
 
     private static let answering = """
         Do what the user asks, directly and concisely. Answer in the language the request is written in, unless it \
-        asks for another. Output only the answer — no preface and no closing remarks.
+        asks for another. Output only the answer — no preface and no closing remarks. \
+        Use Markdown where it helps: lists, code blocks, and tables with their header row.
         """
 
     private static let aboutImages = """

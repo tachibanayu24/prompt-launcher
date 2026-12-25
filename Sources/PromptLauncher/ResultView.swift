@@ -7,6 +7,7 @@ struct PanelActions {
     /// Sends the question that was typed.
     var submit: () -> Void = {}
     var useModel: (String) -> Void = { _ in }
+    var newConversation: () -> Void = {}
     /// Lets the user pick a part of the screen to go with the question.
     var capture: () -> Void = {}
     var copy: () -> Void = {}
@@ -15,49 +16,111 @@ struct PanelActions {
     var close: () -> Void = {}
 }
 
-/// The panel's content: which command ran, its result as it streams in, and what the keys do.
-struct ResultView: View {
-    @ObservedObject var session: RunSession
-    @ObservedObject var prefs = Preferences.shared
+/// Which session the panel shows.
+@MainActor
+final class PanelContent: ObservableObject {
+    @Published var session: RunSession
+    init(session: RunSession) { self.session = session }
+}
+
+struct PanelView: View {
+    @ObservedObject var content: PanelContent
     var actions: PanelActions
     /// Tallest the text may grow before it scrolls.
     var maxTextHeight: CGFloat
     var onHeight: (CGFloat) -> Void
 
-    @State private var textHeight: CGFloat = 0
+    var body: some View {
+        SessionView(session: content.session, actions: actions, maxTextHeight: maxTextHeight, onHeight: onHeight)
+            .id(ObjectIdentifier(content.session))
+    }
+}
+
+/// The panel's content: a command with its result, or a conversation with a field to go on with it.
+///
+/// The window follows the height asked for here with a little delay. In between, what scrolls gives way and the
+/// field and the keys stay at the bottom edge.
+struct SessionView: View {
+    @ObservedObject var session: RunSession
+    @ObservedObject var prefs = Preferences.shared
+    var actions: PanelActions
+    var maxTextHeight: CGFloat
+    var onHeight: (CGFloat) -> Void
+
+    /// The left and right edge of everything in the panel.
+    static let margin: CGFloat = 20
+
+    @State private var textHeight: CGFloat = 22
+    @State private var middleHeight: CGFloat = 0
+    @State private var fieldHeight: CGFloat = 0
+
+    private static let headerHeight: CGFloat = 44
+    private static let footerHeight: CGFloat = 40
 
     var body: some View {
         VStack(spacing: 0) {
             header
-            Divider().opacity(0.6)
-            content
-            footer
+            if hasMiddle {
+                Hairline()
+                middle
+            }
+            Spacer(minLength: 0)
+            if session.isConversation {
+                Hairline()
+                QuestionField(session: session, fontSize: prefs.textSize, actions: actions)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { fieldHeight = $0 }
+            }
+            if hasFooter {
+                Hairline()
+                footer.transition(.opacity)
+            }
         }
-        .fixedSize(horizontal: false, vertical: true)
-        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { onHeight($0) }
-        .frame(maxHeight: .infinity, alignment: .top)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .onChange(of: height, initial: true) { _, height in onHeight(height) }
     }
 
+    private var hasMiddle: Bool { !session.isConversation || session.phase != .asking }
+    private var hasFooter: Bool {
+        switch session.phase {
+        case .running, .done: true
+        default: false
+        }
+    }
+
+    /// Everything at its full size.
+    private var height: CGFloat {
+        Self.headerHeight + (hasMiddle ? 1 + middleHeight : 0) + (session.isConversation ? 1 + fieldHeight : 0)
+            + (hasFooter ? 1 + Self.footerHeight : 0)
+    }
+
+    // MARK: Header
+
     private var header: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 10) {
             title.overlay(DragHandle())
             if !session.model.isEmpty {
                 ModelMenu(model: session.model, onSelect: actions.useModel)
             }
+            if session.hasTranscript {
+                IconButton(symbol: "square.and.pencil", label: "New Conversation (⌘N)", action: actions.newConversation)
+                    .transition(.opacity)
+            }
         }
-        .padding(.trailing, 16)
-        .frame(height: 40)
+        .padding(.trailing, Self.margin - 3)
+        .frame(height: Self.headerHeight)
+        .animation(.smooth(duration: 0.25), value: session.hasTranscript)
     }
 
     private var title: some View {
         HStack(spacing: 8) {
-            Image(systemName: "character.cursor.ibeam")
+            Image(systemName: session.isConversation ? "sparkles" : "character.cursor.ibeam")
                 .foregroundStyle(.secondary)
-            Text(session.command?.name ?? "Prompt Launcher")
+            Text(session.isConversation ? "Ask" : session.command?.name ?? "Prompt Launcher")
                 .font(.system(size: 13, weight: .semibold))
                 .lineLimit(1)
             Spacer()
-            if session.phase == .running {
+            if session.phase == .running, !session.isConversation {
                 ProgressView().controlSize(.small)
             }
             if let stats = session.stats, session.phase == .done {
@@ -66,117 +129,281 @@ struct ResultView: View {
                     .monospacedDigit()
                     .foregroundStyle(.tertiary)
                     .fixedSize()
+                    .transition(.opacity)
             }
         }
-        .padding(.leading, 16)
+        .padding(.leading, Self.margin)
         .frame(maxHeight: .infinity)
+        .animation(.smooth(duration: 0.25), value: session.stats)
     }
 
-    @ViewBuilder private var content: some View {
-        switch session.phase {
-        case .asking:
-            QuestionView(session: session, placeholder: "Ask anything", source: session.source, fontSize: prefs.textSize, onCapture: actions.capture)
-                .padding(.vertical, 2)
-        case .failed(let failure):
+    // MARK: Middle
+
+    @ViewBuilder private var middle: some View {
+        if session.hasTranscript {
+            Transcript(session: session, fontSize: prefs.textSize, actions: actions) { middleHeight = min($0, maxTextHeight) }
+                .frame(minHeight: 0, maxHeight: middleHeight)
+        } else if case .failed(let failure) = session.phase {
             FailureView(failure: failure, actions: actions)
-        default:
-            if !session.sentImages.isEmpty {
-                Thumbnails(images: session.sentImages)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 16)
-                    .padding(.top, 12)
-            }
-            // Until the first words arrive the selected text (or the question, without one) stands in, dimmed:
-            // the panel opens at its size.
-            // In a conversation the question itself is there already.
-            let waiting = session.phase == .running && session.output.isEmpty && session.history.isEmpty
-            let standIn = session.source.isEmpty ? session.command?.prompt ?? "" : session.source
-            let text = waiting ? standIn : session.output
+                .fixedSize(horizontal: false, vertical: true)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { middleHeight = $0 }
+        } else {
+            // Until the first words arrive the selected text stands in, dimmed: the panel opens at its size.
+            let waiting = session.phase == .running && session.output.isEmpty
+            let text = waiting ? session.source : session.output
             // The stand-in is shown as it is: only an answer is rendered.
             let shape: TextShape = waiting ? (TextShape.isPreformatted(text) ? .preformatted : .plain) : TextShape(of: text)
-            ResultText(content: .init(history: session.history, question: session.command?.prompt ?? "", text: text, shape: shape,
-                                      fontSize: prefs.textSize, dimmed: waiting), height: $textHeight)
-                .frame(height: min(max(textHeight, 22), maxTextHeight))
-                .padding(.vertical, 12)
-            if session.takesQuestion {
-                Divider().opacity(0.6)
-                QuestionView(session: session, placeholder: "Ask a follow-up", source: "", fontSize: prefs.textSize - 2, onCapture: actions.capture)
-            }
+            ResultText(content: .init(text: text, shape: shape, fontSize: prefs.textSize, dimmed: waiting), height: $textHeight)
+                .padding(.vertical, 16)
+                .frame(minHeight: 0, maxHeight: middleHeight)
+                .onChange(of: textHeight, initial: true) { _, height in middleHeight = min(max(height, 22), maxTextHeight) + 32 }
         }
     }
 
-    @ViewBuilder private var footer: some View {
-        if session.phase == .asking || (session.takesQuestion && !session.question.isBlank) {
-            Divider().opacity(0.6)
-            HStack {
-                Spacer()
-                KeyHint(keys: "↵", label: "Ask", action: actions.submit)
-            }
-            .disabled(session.question.isBlank)
-            .opacity(session.question.isBlank ? 0.45 : 1)
-            .padding(.horizontal, 14)
-            .frame(height: 34)
-        } else if session.phase == .running || session.phase == .done {
-            Divider().opacity(0.6)
-            HStack(spacing: 14) {
-                Spacer()
-                KeyHint(keys: "⌘R", label: "Retry", action: actions.retry)
-                KeyHint(keys: "⌘C", label: "Copy", action: actions.copy)
-                KeyHint(keys: "↵", label: session.source.isEmpty ? "Insert" : "Replace", action: actions.replace)
-            }
-            .disabled(!session.hasResult)
-            .opacity(session.hasResult ? 1 : 0.45)
-            .padding(.horizontal, 14)
-            .frame(height: 34)
+    // MARK: Footer
+
+    private var footer: some View {
+        HStack(spacing: 14) {
+            Spacer()
+            KeyHint(keys: "⌘R", label: "Retry", action: actions.retry)
+            KeyHint(keys: "⌘C", label: "Copy", action: actions.copy)
+            // With something typed, Return sends it.
+            KeyHint(keys: session.question.isBlank ? "↵" : nil,
+                    label: session.isConversation && !session.replacesSelection ? "Insert" : "Replace", action: actions.replace)
         }
+        .disabled(!session.hasResult)
+        .opacity(session.hasResult ? 1 : 0.45)
+        .padding(.horizontal, Self.margin - 2)
+        .frame(height: Self.footerHeight)
+        .animation(.smooth(duration: 0.2), value: session.phase)
+        .animation(.smooth(duration: 0.2), value: session.question.isBlank)
     }
 }
 
-/// Where a question is typed, above the selected text it is about.
-private struct QuestionView: View {
+private struct Hairline: View {
+    var body: some View { Rectangle().fill(.separator).opacity(0.6).frame(height: 1) }
+}
+
+private struct IconButton: View {
+    var symbol: String
+    var label: String
+    var action: () -> Void
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 14))
+                .foregroundStyle(isHovered ? .primary : .secondary)
+                .frame(width: 22, height: 22)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .focusable(false)
+        .onHover { isHovered = $0 }
+        .animation(.easeOut(duration: 0.12), value: isHovered)
+        .help(label)
+        .accessibilityLabel(label)
+    }
+}
+
+/// The questions, on the right as in Messages, and their answers across the panel.
+private struct Transcript: View {
     @ObservedObject var session: RunSession
-    var placeholder: String
+    var fontSize: CGFloat
+    var actions: PanelActions
+    var onHeight: (CGFloat) -> Void
+    /// The latest question is brought to the top as its answer grows, until the user scrolls.
+    @State private var follows = true
+
+    private var latest: Int { session.history.count }
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) {
+                    ForEach(Array(session.history.enumerated()), id: \.offset) { index, turn in
+                        QuestionBubble(question: turn.question, images: turn.images, source: index == 0 ? session.source : "", fontSize: fontSize)
+                            .padding(.top, index == 0 ? 0 : 8)
+                            .id(index)
+                        answer(turn.answer)
+                    }
+                    QuestionBubble(question: session.command?.prompt ?? "", images: session.sentImages,
+                                   source: latest == 0 ? session.source : "", fontSize: fontSize)
+                        .padding(.top, latest == 0 ? 0 : 8)
+                        .id(latest)
+                        .transition(.opacity.combined(with: .offset(y: 12)))
+                    current
+                }
+                .padding(.horizontal, SessionView.margin)
+                .padding(.vertical, 18)
+                .animation(.smooth(duration: 0.3), value: latest)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                    onHeight(height)
+                    follow(proxy)
+                }
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .onScrollPhaseChange { _, phase in
+                if phase == .interacting { follows = false }
+            }
+            .onChange(of: latest) {
+                follows = true
+                withAnimation(.smooth(duration: 0.35)) { proxy.scrollTo(latest, anchor: .top) }
+            }
+            // Opened again: where it was left is the latest question.
+            .onAppear { follow(proxy) }
+        }
+    }
+
+    private func follow(_ proxy: ScrollViewProxy) {
+        guard follows, latest > 0 else { return }
+        DispatchQueue.main.async { proxy.scrollTo(latest, anchor: .top) }
+    }
+
+    @ViewBuilder private var current: some View {
+        if case .failed(let failure) = session.phase {
+            FailureView(failure: failure, actions: actions)
+                .padding(.horizontal, -SessionView.margin)
+                .padding(.vertical, -10)
+        } else if session.output.isEmpty {
+            Image(systemName: "ellipsis")
+                .font(.system(size: 18, weight: .bold))
+                .foregroundStyle(.secondary)
+                .symbolEffect(.variableColor.iterative, isActive: session.phase == .running)
+                .frame(height: 22)
+                .accessibilityLabel("Waiting for the answer")
+        } else {
+            answer(session.output)
+        }
+    }
+
+    private func answer(_ text: String) -> some View {
+        AnswerText(content: .init(text: text, shape: TextShape(of: text), fontSize: fontSize, dimmed: false))
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// A question as it was sent, with what went along.
+private struct QuestionBubble: View {
+    var question: String
+    var images: [AttachedImage]
     var source: String
     var fontSize: CGFloat
-    var onCapture: () -> Void
+
+    var body: some View {
+        VStack(alignment: .trailing, spacing: 8) {
+            if !source.isEmpty { Quote(text: source, fontSize: fontSize) }
+            if !images.isEmpty { Thumbnails(images: images) }
+            Text(question)
+                .font(.panel(fontSize))
+                .lineSpacing(Typography.lineSpacing(fontSize) - 3)
+                .textSelection(.enabled)
+                .padding(.horizontal, 15)
+                .padding(.vertical, 9)
+                .background(.primary.opacity(0.1), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        }
+        .padding(.leading, 96)
+        .frame(maxWidth: .infinity, alignment: .trailing)
+    }
+}
+
+/// The selected text a question is about, in short.
+private struct Quote: View {
+    var text: String
+    var fontSize: CGFloat
+
+    var body: some View {
+        Text(text.trimmingCharacters(in: .whitespacesAndNewlines))
+            .font(.panel(max(11, fontSize - 2)))
+            .lineSpacing(3)
+            .foregroundStyle(.secondary)
+            .lineLimit(3)
+            .padding(.leading, 10)
+            .overlay(alignment: .leading) { Capsule().fill(.tertiary).frame(width: 3) }
+    }
+}
+
+/// A key and what it does; also clickable.
+private struct KeyHint: View {
+    var keys: String?
+    var label: String
+    var action: () -> Void
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                Text(label)
+                    .font(.system(size: 11.5))
+                if let keys {
+                    Text(keys)
+                        .font(.system(size: 11, weight: .medium))
+                        .padding(.horizontal, 5)
+                        .frame(minWidth: 20, minHeight: 18)
+                        .background(.quaternary.opacity(0.7), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                }
+            }
+            .foregroundStyle(isHovered ? .primary : .secondary)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .focusable(false)
+        .onHover { isHovered = $0 }
+        .animation(.easeOut(duration: 0.12), value: isHovered)
+    }
+}
+
+/// Where the next question is typed. It is there all the time, also while an answer is being written.
+private struct QuestionField: View {
+    @ObservedObject var session: RunSession
+    var fontSize: CGFloat
+    var actions: PanelActions
     @FocusState private var isFocused: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .firstTextBaseline, spacing: 10) {
-                field
-                Button(action: onCapture) {
-                    Image(systemName: "camera.viewfinder")
-                        .font(.system(size: 15))
-                        .foregroundStyle(.secondary)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .focusable(false)
-                .help("Attach a screenshot")
-                .accessibilityLabel("Attach a screenshot")
+            if session.phase == .asking, !session.source.isEmpty {
+                Quote(text: session.source, fontSize: fontSize)
             }
             if !session.images.isEmpty {
                 Thumbnails(images: session.images, onRemove: session.remove)
             }
-            if !source.isEmpty {
-                Text(source.trimmingCharacters(in: .whitespacesAndNewlines))
-                    .font(.system(size: max(11, fontSize - 2)))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(3)
-                    .padding(.leading, 10)
-                    .overlay(alignment: .leading) { Capsule().fill(.quaternary).frame(width: 3) }
+            HStack(alignment: .bottom, spacing: 8) {
+                field
+                    .padding(.vertical, 2)
+                IconButton(symbol: "camera.viewfinder", label: "Attach a Screenshot", action: actions.capture)
+                sendButton
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
+        .padding(.leading, SessionView.margin)
+        .padding(.trailing, SessionView.margin - 4)
+        .padding(.vertical, 15)
+        .animation(.smooth(duration: 0.2), value: session.images)
+    }
+
+    private var sendButton: some View {
+        Button(action: actions.submit) {
+            Image(systemName: "arrow.up.circle.fill")
+                .font(.system(size: 21))
+                .symbolRenderingMode(.palette)
+                .foregroundStyle(.white, session.canSubmit ? Color.accentColor : Color.secondary.opacity(0.35))
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .focusable(false)
+        .disabled(!session.canSubmit)
+        .animation(.smooth(duration: 0.2), value: session.canSubmit)
+        .help("Ask (↵)")
+        .accessibilityLabel("Ask")
     }
 
     private var field: some View {
-        TextField(placeholder, text: $session.question, axis: .vertical)
+        TextField(session.hasTranscript ? "Ask a follow-up" : "Ask anything", text: $session.question, axis: .vertical)
             .textFieldStyle(.plain)
-            .font(.system(size: fontSize + 2))
+            .font(.panel(fontSize + 1))
+            .lineSpacing(4)
             .lineLimit(1...8)
             .focused($isFocused)
             .onAppear { isFocused = true }
@@ -187,7 +414,14 @@ private struct QuestionView: View {
                 guard let panel = notification.object as? LauncherPanel,
                       (panel.firstResponder as? NSTextView)?.isEditable != true else { return }
                 isFocused = false
-                DispatchQueue.main.async { isFocused = true }
+                DispatchQueue.main.async {
+                    isFocused = true
+                    // What was typed before is gone on with, not typed over.
+                    DispatchQueue.main.async {
+                        guard let editor = panel.firstResponder as? NSTextView, editor.isEditable else { return }
+                        editor.setSelectedRange(NSRange(location: editor.string.utf16.count, length: 0))
+                    }
+                }
             }
     }
 }
@@ -249,31 +483,6 @@ private struct ModelMenu: View {
     }
 }
 
-/// A key and what it does; also clickable.
-private struct KeyHint: View {
-    var keys: String
-    var label: String
-    var action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 5) {
-                Text(label)
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.secondary)
-                Text(keys)
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 5)
-                    .frame(minWidth: 20, minHeight: 18)
-                    .background(.quaternary.opacity(0.7), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
-            }
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-    }
-}
-
 private struct FailureView: View {
     var failure: RunSession.Failure
     var actions: PanelActions
@@ -302,7 +511,7 @@ private struct FailureView: View {
                 EmptyView()
             }
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, SessionView.margin)
         .padding(.vertical, 14)
     }
 
@@ -329,13 +538,14 @@ private struct FailureView: View {
 private struct ResultText: NSViewRepresentable {
     /// What is shown. Rendering it is the expensive part, so it happens only when this changes.
     struct Content: Equatable {
-        /// What was asked and answered before `question`; without it the text is shown alone.
-        var history: [Turn]
-        var question: String
         var text: String
         var shape: TextShape
         var fontSize: CGFloat
         var dimmed: Bool
+
+        var rendered: NSAttributedString {
+            ResultRenderer.render(text, shape: shape, fontSize: fontSize, color: dimmed ? .tertiaryLabelColor : .labelColor)
+        }
     }
 
     final class Coordinator {
@@ -346,18 +556,21 @@ private struct ResultText: NSViewRepresentable {
     @Binding var height: CGFloat
 
     /// Box-drawn text is not wrapped: it scrolls sideways instead.
-    private var unwrapped: Bool { content.shape == .preformatted && content.history.isEmpty }
+    private var unwrapped: Bool { content.shape == .preformatted }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
-    private static let inset = NSSize(width: 16, height: 0)
+    private static let inset = NSSize(width: SessionView.margin, height: 0)
 
     func makeNSView(context: Context) -> NSScrollView {
         let scroll = NSScrollView()
-        scroll.drawsBackground = false
         scroll.hasVerticalScroller = true
-        scroll.autohidesScrollers = true
-        scroll.scrollerStyle = .overlay
+        scroll.documentView = Self.makeTextView(inset: Self.inset)
+        scroll.setUpForText()
+        return scroll
+    }
+
+    static func makeTextView(inset: NSSize) -> NSTextView {
         // TextKit 1, which draws the tables and blocks of rendered Markdown.
         let storage = NSTextStorage()
         let layout = NSLayoutManager()
@@ -368,15 +581,14 @@ private struct ResultText: NSViewRepresentable {
         textView.isEditable = false
         textView.isSelectable = true
         textView.drawsBackground = false
-        textView.textContainerInset = Self.inset
+        textView.textContainerInset = inset
         textView.linkTextAttributes = [.foregroundColor: NSColor.linkColor, .cursor: NSCursor.pointingHand]
         container.lineFragmentPadding = 0
         textView.isVerticallyResizable = true
         textView.autoresizingMask = [.width]
         textView.minSize = .zero
         textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: .greatestFiniteMagnitude)
-        scroll.documentView = textView
-        return scroll
+        return textView
     }
 
     func updateNSView(_ scroll: NSScrollView, context: Context) {
@@ -391,18 +603,7 @@ private struct ResultText: NSViewRepresentable {
         // The view stays at the top while the text streams in: a translation is read from its first line.
         if context.coordinator.shown != content {
             context.coordinator.shown = content
-            let answer = ResultRenderer.render(content.text, shape: content.shape, fontSize: content.fontSize,
-                                               color: content.dimmed ? .tertiaryLabelColor : .labelColor)
-            if content.history.isEmpty {
-                textView.textStorage?.setAttributedString(answer)
-            } else {
-                let conversation = ResultRenderer.conversation(content.history, question: content.question, answer: answer, fontSize: content.fontSize)
-                textView.textStorage?.setAttributedString(conversation.text)
-                // The latest question goes to the top, its answer below it.
-                layout.ensureLayout(for: container)
-                let line = layout.boundingRect(forGlyphRange: layout.glyphRange(forCharacterRange: conversation.latest, actualCharacterRange: nil), in: container)
-                DispatchQueue.main.async { textView.scroll(NSPoint(x: 0, y: line.minY)) }
-            }
+            textView.textStorage?.setAttributedString(content.rendered)
         }
 
         layout.ensureLayout(for: container)
@@ -411,6 +612,61 @@ private struct ResultText: NSViewRepresentable {
         if abs(needed - height) > 0.5 {
             DispatchQueue.main.async { height = needed }
         }
+    }
+}
+
+private extension NSScrollView {
+    func setUpForText() {
+        drawsBackground = false
+        autohidesScrollers = true
+        scrollerStyle = .overlay
+    }
+}
+
+/// One answer of a conversation: as tall as its text, and scrolled by what it is in. Only box-drawn text, which
+/// is not wrapped, scrolls itself, sideways.
+private struct AnswerText: NSViewRepresentable {
+    final class SidewaysScrollView: NSScrollView {
+        override func scrollWheel(with event: NSEvent) {
+            if hasHorizontalScroller, abs(event.scrollingDeltaX) > abs(event.scrollingDeltaY) {
+                super.scrollWheel(with: event)
+            } else {
+                nextResponder?.scrollWheel(with: event)
+            }
+        }
+    }
+
+    var content: ResultText.Content
+    private var unwrapped: Bool { content.shape == .preformatted }
+
+    func makeCoordinator() -> ResultText.Coordinator { ResultText.Coordinator() }
+
+    func makeNSView(context: Context) -> SidewaysScrollView {
+        let scroll = SidewaysScrollView()
+        scroll.documentView = ResultText.makeTextView(inset: .zero)
+        scroll.setUpForText()
+        scroll.verticalScrollElasticity = .none
+        return scroll
+    }
+
+    func updateNSView(_ scroll: SidewaysScrollView, context: Context) {
+        guard let textView = scroll.documentView as? NSTextView, context.coordinator.shown != content else { return }
+        context.coordinator.shown = content
+        scroll.hasHorizontalScroller = unwrapped
+        textView.isHorizontallyResizable = unwrapped
+        textView.textContainer?.widthTracksTextView = !unwrapped
+        textView.textStorage?.setAttributedString(content.rendered)
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView scroll: SidewaysScrollView, context: Context) -> CGSize? {
+        guard let width = proposal.width, width > 0, width.isFinite,
+              let textView = scroll.documentView as? NSTextView, let container = textView.textContainer,
+              let layout = textView.layoutManager else { return nil }
+        container.size = NSSize(width: unwrapped ? .greatestFiniteMagnitude : width, height: .greatestFiniteMagnitude)
+        layout.ensureLayout(for: container)
+        var height = ceil(layout.usedRect(for: container).height)
+        if unwrapped { height += NSScroller.scrollerWidth(for: .regular, scrollerStyle: .overlay) }
+        return CGSize(width: width, height: height)
     }
 }
 

@@ -45,7 +45,9 @@ final class LauncherPanel: NSPanel {
 @MainActor
 final class PanelController: NSObject {
     let panel: LauncherPanel
-    private let session: RunSession
+    private let content: PanelContent
+    /// What the panel shows.
+    var session: RunSession { content.session }
     private let prefs = Preferences.shared
     var actions = PanelActions()
 
@@ -59,7 +61,12 @@ final class PanelController: NSObject {
     /// Out of the way for a moment, with everything in it kept.
     private(set) var isSuspended = false
     private var animationGeneration = 0
-    private var contentHeight: CGFloat = 76
+    /// How tall the content wants to be, and how the panel gets there.
+    private var height = HeightSpring(76)
+    private var heightLink: CADisplayLink?
+    private var lastFrameTime: CFTimeInterval = 0
+    /// Until then the panel takes its height at once: it opens at its size, and only changes are animated.
+    private var opensUntil = Date.distantPast
     private let placements = PanelPlacementStore()
     /// Where the panel hangs on the display it is on: its top edge stays put while it grows with the text.
     private var placement = PanelPlacement(centerOffset: 0, topMargin: 0)
@@ -74,8 +81,8 @@ final class PanelController: NSObject {
     private let maxTextHeight: CGFloat = 420
 
     init(session: RunSession) {
-        self.session = session
-        panel = LauncherPanel(contentRect: NSRect(x: 0, y: 0, width: width, height: contentHeight),
+        content = PanelContent(session: session)
+        panel = LauncherPanel(contentRect: NSRect(x: 0, y: 0, width: width, height: 76),
                               styleMask: [.borderless, .nonactivatingPanel],
                               backing: .buffered, defer: false)
         super.init()
@@ -116,10 +123,11 @@ final class PanelController: NSObject {
         clearGlass.cornerRadius = cornerRadius
         glass.style = .regular
         glass.cornerRadius = cornerRadius
-        let view = ResultView(session: session,
+        let view = PanelView(content: content,
                               actions: PanelActions(replace: { [weak self] in self?.actions.replace() },
                                                     submit: { [weak self] in self?.actions.submit() },
                                                     useModel: { [weak self] in self?.actions.useModel($0) },
+                                                    newConversation: { [weak self] in self?.actions.newConversation() },
                                                     capture: { [weak self] in self?.actions.capture() },
                                                     copy: { [weak self] in self?.actions.copy() },
                                                     retry: { [weak self] in self?.actions.retry() },
@@ -189,7 +197,7 @@ final class PanelController: NSObject {
         let isReturn = Int(event.keyCode) == kVK_Return || Int(event.keyCode) == kVK_ANSI_KeypadEnter
         if event.isARepeat, isReturn { return true }
         let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
-        if session.takesQuestion {
+        if session.isConversation {
             let field = panel.firstResponder as? NSTextView
             // An input method is composing (Japanese, say): Return and Esc are for its candidates.
             if field?.hasMarkedText() == true { return false }
@@ -202,8 +210,8 @@ final class PanelController: NSObject {
                 session.attach(image)
                 return true
             }
-            // With nothing typed below an answer, Return is about the answer, as for any command.
-            if isReturn, modifiers.isEmpty, session.phase == .asking || !session.question.isBlank {
+            // With nothing typed, Return is about the answer, as for any command.
+            if isReturn, modifiers.isEmpty, !session.question.isBlank {
                 actions.submit()
                 return true
             }
@@ -228,7 +236,8 @@ final class PanelController: NSObject {
     // MARK: Show / hide
 
     /// `takeFocus: false` only for dev previews.
-    func show(takeFocus: Bool = true) {
+    func show(_ session: RunSession? = nil, takeFocus: Bool = true) {
+        if let session, session !== content.session { content.session = session }
         let screen = pointerScreen()
         let vf = screen.visibleFrame
         animationGeneration += 1
@@ -239,7 +248,9 @@ final class PanelController: NSObject {
         }
         placement = PanelPlacementStore.resolve(placements.saved, on: screen.displayInfo)
         area = vf
-        width = session.phase != .asking && TextShape.isPreformatted(session.source) ? preformattedWidth : 680
+        width = !self.session.isConversation && TextShape.isPreformatted(self.session.source) ? preformattedWidth : 680
+        opensUntil = .now + 0.15
+        height.jump()
         isShown = true
         if NSApp.isHidden { NSApp.unhideWithoutActivation() }
         panel.alphaValue = 0
@@ -250,7 +261,7 @@ final class PanelController: NSObject {
         installOutsideClickMonitor()
 
         NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = 0.16
+            ctx.duration = 0.18
             ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
             panel.animator().alphaValue = 1
         }
@@ -266,6 +277,7 @@ final class PanelController: NSObject {
         animationGeneration += 1
         let generation = animationGeneration
         isShown = false
+        stopHeightLink()
         // Clicks go through to what is underneath at once; the fade is only for the eye.
         panel.ignoresMouseEvents = true
 
@@ -302,7 +314,7 @@ final class PanelController: NSObject {
     }
 
     private func frame(on visible: NSRect? = nil) -> NSRect {
-        placement.frame(for: NSSize(width: width, height: contentHeight), in: visible ?? area)
+        placement.frame(for: NSSize(width: width, height: height.value.rounded()), in: visible ?? area)
     }
 
     private func pointerScreen() -> NSScreen {
@@ -339,24 +351,48 @@ final class PanelController: NSObject {
         placements.save(placement, on: screen.displayInfo)
     }
 
-    private func setContentHeight(_ height: CGFloat) {
-        guard abs(height - contentHeight) > 0.5 else { return }
-        contentHeight = height
+    private func setContentHeight(_ target: CGFloat) {
+        guard abs(target - height.target) > 0.5 else { return }
+        height.target = target
         // Not from within the layout pass that reports the height: resized there, the window can end up smaller
         // than its content, which then loses its top.
-        DispatchQueue.main.async { [weak self] in self?.fitToContent() }
+        DispatchQueue.main.async { [weak self] in self?.followContent() }
     }
 
-    private func fitToContent() {
-        guard isShown else { return }
-        let height = contentHeight
-        guard !isDragging else {
-            // Under the pointer the panel grows from its top edge, wherever that is being held.
-            let current = panel.frame
-            panel.setFrame(NSRect(x: current.minX, y: current.maxY - height, width: current.width, height: height), display: true)
+    private func followContent() {
+        guard isShown, !height.isSettled else { return }
+        if Date.now < opensUntil || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            height.jump()
+            applyHeight()
+        } else if heightLink == nil {
+            lastFrameTime = CACurrentMediaTime()
+            heightLink = panel.contentView?.displayLink(target: self, selector: #selector(stepHeight))
+            // While the header is dragged too.
+            heightLink?.add(to: .main, forMode: .common)
+        }
+    }
+
+    @objc private func stepHeight(_ link: CADisplayLink) {
+        let now = CACurrentMediaTime()
+        height.step(min(now - lastFrameTime, 1.0 / 30))
+        lastFrameTime = now
+        applyHeight()
+        if height.isSettled { stopHeightLink() }
+    }
+
+    private func stopHeightLink() {
+        heightLink?.invalidate()
+        heightLink = nil
+    }
+
+    private func applyHeight() {
+        guard isDragging else {
+            panel.setFrame(frame(), display: true)
             return
         }
-        panel.setFrame(frame(), display: true)
+        // Under the pointer the panel grows from its top edge, wherever that is being held.
+        let current = panel.frame, height = height.value.rounded()
+        panel.setFrame(NSRect(x: current.minX, y: current.maxY - height, width: current.width, height: height), display: true)
     }
 
     /// Like a menu: a click anywhere else closes the panel. (Clicks in Settings are events of this app,

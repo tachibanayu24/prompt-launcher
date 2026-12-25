@@ -16,7 +16,7 @@
   <img src="https://img.shields.io/badge/Swift-6.2-F05138" alt="Swift 6.2">
 </p>
 
-<p align="center"><img src="docs/screenshot.png" width="680" alt="A sentence translated to Japanese in the panel"></p>
+<p align="center"><img src="docs/hero.webp" width="860" alt="A sentence selected in a Spanish mail, and its English translation in the panel over it"></p>
 
 ## Features
 
@@ -24,7 +24,7 @@
 - **Give it back.** `Return` pastes the result over the selection, `⌘C` copies it, `Esc` closes. Your clipboard is put back afterwards, and the result only goes where the text was selected.
 - **Reads what you actually select.** Hard-wrapped terminal output is joined into sentences, logs keep their lines, and code, paths and URLs are left alone. Text that looks like an instruction is translated, not obeyed.
 - **Rendered, not dumped.** Markdown comes out as headings, lists, code blocks and real tables. Box-drawn terminal tables stay monospaced and aligned.
-- **Or just ask.** Press `⌃⇧⌘` together and let go, and type what you want: about the selected text, or about anything when nothing is selected. Keep typing below the answer to follow up.
+- **Or just ask.** Press `⌃⇧⌘` together and let go, and type what you want: about the selected text, or about anything when nothing is selected. Keep typing below the answer to follow up. The same keys put it away and bring it back as you left it, for five minutes.
 - **Text you can’t select.** The camera button next to the prompt picks a part of the screen, as `⌘⇧4` does, and sends it along: “translate this”, say. A picture on the clipboard goes in with `⌘V`.
 - **Your own commands.** A command is a name, a prompt and a shortcut. Add "Fix grammar" or "Summarize" in Settings; each can use its own model.
 - **Where you want it.** Drag the panel by its header; every display remembers its own spot.
@@ -32,20 +32,18 @@
 - **What it took.** Time and tokens (`↑` sent, `↓` received) are in the header, next to the model.
 - **Your key, your data.** It talks to the Gemini API directly. There's no server in between, no account and no telemetry.
 
-<p align="center">
-  <img src="docs/markdown.png" width="520" alt="Markdown rendered in the panel: a heading, a list, a quote, a code block and a table">
-</p>
-<p align="center">
-  <img src="docs/table.png" width="760" alt="A box-drawn terminal table, translated and still aligned">
-</p>
+<table>
+  <tr>
+    <td width="50%" valign="top"><img src="docs/ask.webp" alt="An error selected in a terminal, and a conversation about it in the panel"></td>
+    <td width="50%" valign="top"><img src="docs/capture.webp" alt="A French shop sign picked from the screen, and what it says in English"></td>
+  </tr>
+  <tr>
+    <td align="center"><strong>Ask about what you selected</strong>, and follow up</td>
+    <td align="center"><strong>Ask about what you see</strong>, when it can’t be selected</td>
+  </tr>
+</table>
 
-<p align="center">
-  <img src="docs/ask.png" width="520" alt="A conversation about the selected text, with a field to follow up">
-</p>
-
-<p align="center">
-  <img src="docs/capture.png" width="520" alt="A screenshot of an English notice, translated to Japanese">
-</p>
+<p align="center"><img src="docs/markdown.webp" width="640" alt="Markdown rendered in the light panel: a heading, a list, a table and a code block"></p>
 
 ## Install
 
@@ -72,10 +70,11 @@ If you rebuild the app now and then, run `./scripts/create-signing-identity.sh` 
 | | |
 |---|---|
 | `⌘⇧J` / `⌘⇧E` (configurable) | Translate the selection to Japanese / English |
-| `⌃⇧⌘` on their own (can be turned off) | Type a prompt; `Return` sends it, `⇧Return` breaks the line |
-| The other shortcut, while the panel is open | Run that command on the same text |
+| `⌃⇧⌘` on their own (can be turned off) | Open the conversation, or close it; `Return` sends a prompt, `⇧Return` breaks the line |
+| `⌘N` | New conversation |
+| The other shortcut, while the panel is open | Run that command on the same text; the same shortcut closes it |
 | `Return` | Replace the selection with the result (without a selection, insert it) |
-| `⌘C` | Copy the result and close; with part of it selected, copy just that part |
+| `⌘C` | Copy the result and close (a conversation stays open); with part of it selected, copy just that part |
 | `⌘R` | Run it again |
 | `Esc`, or a click anywhere else | Close |
 | Drag the header | Move; snaps to the center and the screen edges, hold `⌘` to turn snapping off |
@@ -97,8 +96,6 @@ The selected text is handed to the model as data, with a note that it is never a
 
 ### Models
 
-<p align="center"><img src="docs/models.png" width="520" alt="The menu of models, opened from the panel's header"></p>
-
 The default is `gemini-3.1-flash-lite`: about a second to the first word, and cheap enough that a translation costs a fraction of a cent. In repeated runs over prose, Markdown, logs and chat messages it translated all of them every time. Any model id your key can use works; type it in Settings, or click the model’s name in the panel to switch: the choice is kept for that command (or for questions), and the text is run again. `gemini-3.5-flash-lite` answers in half the time, but now and then hands a text back untranslated.
 
 Thinking is turned down to the lowest setting each model accepts, since a short answer shouldn't wait.
@@ -117,11 +114,13 @@ Sources/PromptLauncher/
   ModifierChord.swift    noticing ⌃⇧⌘ on their own
   Command.swift          commands, their prompts and storage
   Gemini.swift           the streaming API client
-  RunSession.swift       one command running over one text
+  RunSession.swift       one command running over one text, or a conversation
   Selection.swift        reading the selection, pasting the result
   PanelController.swift  the panel: showing, dragging, keys
+  HeightSpring.swift     the panel growing and shrinking with its content
   PanelPlacement.swift   where the panel sits on each display
   ResultView.swift       the panel's content
+  Typography.swift       the font and the space between lines
   ResultRenderer.swift   plain, preformatted and Markdown rendering
   SettingsView.swift     settings
   TextSafety.swift       limits and cleaning for text from outside

@@ -40,7 +40,7 @@ final class RunSession: ObservableObject {
     @Published private(set) var stats: Stats?
     /// The questions before the one on screen, with their answers.
     @Published private(set) var history: [Turn] = []
-    /// What is being typed while `takesQuestion`.
+    /// What is being typed, in a conversation.
     @Published var question = ""
     /// The pictures that go with what is being typed, and those that went with the question on screen.
     @Published private(set) var images: [AttachedImage] = []
@@ -50,7 +50,11 @@ final class RunSession: ObservableObject {
     private let makeTag: () -> String
     private var task: Task<Void, Never>?
     /// Bumped by every run, so a stream that was replaced can't write into the new one.
-    private var generation = 0
+    private(set) var generation = 0
+    /// Where the text was selected, or the keyboard was: the only place a result may be pasted.
+    var origin: Selection.Origin?
+    /// Whether something is selected there, so that a result replaces it.
+    @Published var replacesSelection = false
 
     init(generator: TextGenerator, makeTag: @escaping () -> String = Prompt.newTag) {
         self.generator = generator
@@ -59,8 +63,11 @@ final class RunSession: ObservableObject {
 
     var hasResult: Bool { phase == .done && !output.isEmpty }
 
-    /// Whether there is a field to type in: for the first question, or for the next one below an answer.
-    var takesQuestion: Bool { phase == .asking || (hasResult && command?.isQuestion == true) }
+    /// Questions and answers, with a field to type the next one in; otherwise a command that ran on a text.
+    var isConversation: Bool { command?.isQuestion == true }
+    /// Whether something was asked already.
+    var hasTranscript: Bool { isConversation && command?.prompt.isEmpty == false }
+    var canSubmit: Bool { isConversation && phase != .running && !question.isBlank }
 
     private static let updateInterval: Duration = .milliseconds(80)
 
@@ -132,9 +139,11 @@ final class RunSession: ObservableObject {
         if phase != .asking { retry(defaultModel: model) }
     }
 
-    /// Asks the user what to do with `text`, which may be empty.
+    /// Starts a conversation about `text`, which may be empty. What is typed and not sent yet stays.
     func ask(about text: String, model: String = "", defaultModel: String = "") {
+        let draft = (question, images)
         clear()
+        (question, images) = draft
         let command = PromptCommand.ask(model: model)
         self.command = command
         self.model = Self.model(for: command, defaultModel: defaultModel)
@@ -142,14 +151,8 @@ final class RunSession: ObservableObject {
         phase = .asking
     }
 
-    /// Adds the selected text to a question that is being typed already.
-    func attach(_ text: String) {
-        guard phase == .asking, source.isEmpty else { return }
-        source = text
-    }
-
     func attach(_ image: AttachedImage) {
-        guard takesQuestion else { return }
+        guard isConversation else { return }
         images.append(image)
     }
 
@@ -160,7 +163,7 @@ final class RunSession: ObservableObject {
     /// Runs what the user typed; nil when there is nothing to run.
     @discardableResult
     func submitQuestion(defaultModel: String) -> Task<Void, Never>? {
-        guard takesQuestion, !question.isBlank else { return nil }
+        guard canSubmit else { return nil }
         if hasResult, let command { history.append(Turn(question: command.prompt, images: sentImages, answer: output)) }
         // Only what is sent leaves the field: a rerun keeps a question that is half typed.
         let command = PromptCommand.ask(question, model: command?.model ?? "")
@@ -182,7 +185,6 @@ final class RunSession: ObservableObject {
         source = ""
         output = ""
         history = []
-        images = []
         sentImages = []
         phase = .failed(failure)
     }
@@ -206,6 +208,7 @@ final class RunSession: ObservableObject {
         images = []
         sentImages = []
         stats = nil
+        origin = nil
         phase = .idle
     }
 }
