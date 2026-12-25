@@ -31,6 +31,7 @@ final class LauncherPanel: NSPanel {
 
     /// The app is usually not active, so ⌘-shortcuts must be routed to the main menu here.
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if event.type == .keyDown, onKeyDown?(event) == true { return true }
         if super.performKeyEquivalent(with: event) { return true }
         return NSApp.mainMenu?.performKeyEquivalent(with: event) ?? false
     }
@@ -55,6 +56,8 @@ final class PanelController: NSObject {
     private var cancellables = Set<AnyCancellable>()
     private var outsideClickMonitor: Any?
     private(set) var isShown = false
+    /// Out of the way for a moment, with everything in it kept.
+    private(set) var isSuspended = false
     private var animationGeneration = 0
     private var contentHeight: CGFloat = 76
     private let placements = PanelPlacementStore()
@@ -117,6 +120,7 @@ final class PanelController: NSObject {
                               actions: PanelActions(replace: { [weak self] in self?.actions.replace() },
                                                     submit: { [weak self] in self?.actions.submit() },
                                                     useModel: { [weak self] in self?.actions.useModel($0) },
+                                                    capture: { [weak self] in self?.actions.capture() },
                                                     copy: { [weak self] in self?.actions.copy() },
                                                     retry: { [weak self] in self?.actions.retry() },
                                                     openSettings: { [weak self] in self?.actions.openSettings() },
@@ -191,6 +195,11 @@ final class PanelController: NSObject {
             if field?.hasMarkedText() == true { return false }
             if isReturn, modifiers == [.shift], let field, field.isEditable {
                 field.insertNewlineIgnoringFieldEditor(nil)
+                return true
+            }
+            if modifiers == [.command], event.charactersIgnoringModifiers?.lowercased() == "v",
+               let image = AttachedImage.onPasteboard(.general) {
+                session.attach(image)
                 return true
             }
             // With nothing typed below an answer, Return is about the answer, as for any command.
@@ -274,6 +283,22 @@ final class PanelController: NSObject {
                 completion?()
             }
         })
+    }
+
+    /// Takes the panel off the screen without closing it.
+    func suspend() {
+        guard isShown, !isSuspended else { return }
+        isSuspended = true
+        removeOutsideClickMonitor()
+        panel.orderOut(nil)
+    }
+
+    func resume() {
+        guard isSuspended else { return }
+        isSuspended = false
+        panel.makeKeyAndOrderFront(nil)
+        panel.orderFrontRegardless()
+        installOutsideClickMonitor()
     }
 
     private func frame(on visible: NSRect? = nil) -> NSRect {

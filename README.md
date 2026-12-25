@@ -25,6 +25,7 @@
 - **Reads what you actually select.** Hard-wrapped terminal output is joined into sentences, logs keep their lines, and code, paths and URLs are left alone. Text that looks like an instruction is translated, not obeyed.
 - **Rendered, not dumped.** Markdown comes out as headings, lists, code blocks and real tables. Box-drawn terminal tables stay monospaced and aligned.
 - **Or just ask.** Press `⌃⇧⌘` together and let go, and type what you want: about the selected text, or about anything when nothing is selected. Keep typing below the answer to follow up.
+- **Text you can’t select.** The camera button next to the prompt picks a part of the screen, as `⌘⇧4` does, and sends it along: “translate this”, say. A picture on the clipboard goes in with `⌘V`.
 - **Your own commands.** A command is a name, a prompt and a shortcut. Add "Fix grammar" or "Summarize" in Settings; each can use its own model.
 - **Where you want it.** Drag the panel by its header; every display remembers its own spot.
 - **Liquid Glass**, in light and dark, from crystal clear to tinted.
@@ -40,6 +41,10 @@
 
 <p align="center">
   <img src="docs/ask.png" width="520" alt="A conversation about the selected text, with a field to follow up">
+</p>
+
+<p align="center">
+  <img src="docs/capture.png" width="520" alt="A screenshot of an English notice, translated to Japanese">
 </p>
 
 ## Install
@@ -58,6 +63,7 @@ The app lives in the menu bar, with no Dock icon. It is signed on your Mac and n
 
 1. **API key.** Settings opens on first launch. Paste a key from [Google AI Studio](https://aistudio.google.com/apikey); it is stored in your login keychain.
 2. **Accessibility.** The first time you run a command, macOS asks to allow Prompt Launcher in *System Settings → Privacy & Security → Accessibility*. It needs this to read the selected text, to paste the result and to notice `⌃⇧⌘`.
+3. **Screen Recording**, only for the camera button. macOS asks the first time you click it.
 
 If you rebuild the app now and then, run `./scripts/create-signing-identity.sh` once before building. It creates a self-signed certificate in your login keychain, and builds signed with it keep the Accessibility permission. Without it every build counts as a new app: in Accessibility, remove the old entry and add the new one. The keychain asks once after every rebuild either way; choose *Always Allow*.
 
@@ -106,6 +112,8 @@ Thinking is turned down to the lowest setting each model accepts, since a short 
 ```
 Sources/PromptLauncher/
   AppDelegate.swift      menus, shortcuts, running a command
+  ScreenCapture.swift    picking a part of the screen
+  AttachedImage.swift    pictures that go with a question
   ModifierChord.swift    noticing ⌃⇧⌘ on their own
   Command.swift          commands, their prompts and storage
   Gemini.swift           the streaming API client

@@ -7,6 +7,8 @@ struct PanelActions {
     /// Sends the question that was typed.
     var submit: () -> Void = {}
     var useModel: (String) -> Void = { _ in }
+    /// Lets the user pick a part of the screen to go with the question.
+    var capture: () -> Void = {}
     var copy: () -> Void = {}
     var retry: () -> Void = {}
     var openSettings: () -> Void = {}
@@ -73,11 +75,17 @@ struct ResultView: View {
     @ViewBuilder private var content: some View {
         switch session.phase {
         case .asking:
-            QuestionView(question: $session.question, placeholder: "Ask anything", source: session.source, fontSize: prefs.textSize)
+            QuestionView(session: session, placeholder: "Ask anything", source: session.source, fontSize: prefs.textSize, onCapture: actions.capture)
                 .padding(.vertical, 2)
         case .failed(let failure):
             FailureView(failure: failure, actions: actions)
         default:
+            if !session.sentImages.isEmpty {
+                Thumbnails(images: session.sentImages)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 16)
+                    .padding(.top, 12)
+            }
             // Until the first words arrive the selected text (or the question, without one) stands in, dimmed:
             // the panel opens at its size.
             // In a conversation the question itself is there already.
@@ -92,7 +100,7 @@ struct ResultView: View {
                 .padding(.vertical, 12)
             if session.takesQuestion {
                 Divider().opacity(0.6)
-                QuestionView(question: $session.question, placeholder: "Ask a follow-up", source: "", fontSize: prefs.textSize - 2)
+                QuestionView(session: session, placeholder: "Ask a follow-up", source: "", fontSize: prefs.textSize - 2, onCapture: actions.capture)
             }
         }
     }
@@ -126,27 +134,31 @@ struct ResultView: View {
 
 /// Where a question is typed, above the selected text it is about.
 private struct QuestionView: View {
-    @Binding var question: String
+    @ObservedObject var session: RunSession
     var placeholder: String
     var source: String
     var fontSize: CGFloat
+    var onCapture: () -> Void
     @FocusState private var isFocused: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            TextField(placeholder, text: $question, axis: .vertical)
-                .textFieldStyle(.plain)
-                .font(.system(size: fontSize + 2))
-                .lineLimit(1...8)
-                .focused($isFocused)
-                .onAppear { isFocused = true }
-                // The field appears before the panel is shown, and a focus asked for in a hidden window is lost:
-                // ask again once the panel has the keyboard.
-                .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { notification in
-                    guard notification.object is LauncherPanel else { return }
-                    isFocused = false
-                    DispatchQueue.main.async { isFocused = true }
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                field
+                Button(action: onCapture) {
+                    Image(systemName: "camera.viewfinder")
+                        .font(.system(size: 15))
+                        .foregroundStyle(.secondary)
+                        .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
+                .focusable(false)
+                .help("Attach a screenshot")
+                .accessibilityLabel("Attach a screenshot")
+            }
+            if !session.images.isEmpty {
+                Thumbnails(images: session.images, onRemove: session.remove)
+            }
             if !source.isEmpty {
                 Text(source.trimmingCharacters(in: .whitespacesAndNewlines))
                     .font(.system(size: max(11, fontSize - 2)))
@@ -159,6 +171,57 @@ private struct QuestionView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
+    }
+
+    private var field: some View {
+        TextField(placeholder, text: $session.question, axis: .vertical)
+            .textFieldStyle(.plain)
+            .font(.system(size: fontSize + 2))
+            .lineLimit(1...8)
+            .focused($isFocused)
+            .onAppear { isFocused = true }
+            // The field appears before the panel is shown, and a focus asked for in a hidden window is lost:
+            // ask again once the panel has the keyboard.
+            .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { notification in
+                // Not when it has the focus already: taking it anew selects what is typed, and the next key replaces it.
+                guard let panel = notification.object as? LauncherPanel,
+                      (panel.firstResponder as? NSTextView)?.isEditable != true else { return }
+                isFocused = false
+                DispatchQueue.main.async { isFocused = true }
+            }
+    }
+}
+
+/// The pictures of a question, small; removable while it is being typed.
+private struct Thumbnails: View {
+    var images: [AttachedImage]
+    var onRemove: ((AttachedImage) -> Void)?
+
+    var body: some View {
+        HStack(spacing: 10) {
+            ForEach(images) { image in
+                Image(nsImage: image.thumbnail)
+                    .resizable()
+                    .aspectRatio(contentMode: .fit)
+                    .frame(maxWidth: 160, maxHeight: 64)
+                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(.quaternary))
+                    .overlay(alignment: .topTrailing) {
+                        if let onRemove {
+                            Button { onRemove(image) } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .font(.system(size: 14))
+                                    .symbolRenderingMode(.palette)
+                                    .foregroundStyle(.white, .black.opacity(0.7))
+                            }
+                            .buttonStyle(.plain)
+                            .focusable(false)
+                            .accessibilityLabel("Remove")
+                            .offset(x: 5, y: -5)
+                        }
+                    }
+            }
+        }
     }
 }
 
