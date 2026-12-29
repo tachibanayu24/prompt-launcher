@@ -76,7 +76,7 @@ struct MarkdownFidelity {
             if block?.components.contains(where: { $0.kind == .thematicBreak }) == true { continue }
             for scalar in parsed[run.range].unicodeScalars where !scalar.properties.isWhitespace {
                 while position < source.count, source[position] != scalar {
-                    guard isSkippable(source[position]) else { return false }
+                    guard isSkippable else { return false }
                     position += 1
                 }
                 guard position < source.count else { return false }
@@ -87,13 +87,22 @@ struct MarkdownFidelity {
     }
 
     /// The number of a list item, which must be the one shown, and the language of a code block.
+    /// A number is drawn only where text follows it: not before a code block, a rule or a list of its own.
     private mutating func findsMarkers(of kinds: [PresentationIntent.IntentType], _ items: inout Set<Int>) -> Bool {
+        let innermostItem = kinds.firstIndex { if case .listItem = $0.kind { true } else { false } }
+        let drawsMarker = !kinds.contains {
+            switch $0.kind {
+            case .codeBlock, .thematicBreak: true
+            default: false
+            }
+        }
         // Innermost first: a list comes right after its item.
         for (index, component) in kinds.enumerated().reversed() {
             switch component.kind {
             case .listItem(let ordinal):
                 guard items.insert(component.identity).inserted, index + 1 < kinds.count,
                       kinds[index + 1].kind == .orderedList else { continue }
+                guard drawsMarker, index == innermostItem else { return false }
                 skipSyntax()
                 guard take(String(ordinal)), take(".") || take(")") else { return false }
             case .codeBlock(let language?) where !language.isEmpty:
@@ -110,7 +119,7 @@ struct MarkdownFidelity {
     /// one, and a title, is not shown at all. A bare address is its own text and has nothing after it.
     private mutating func findsAddress(_ link: URL) -> Bool {
         let start = position
-        while position < source.count, isSkippable(source[position]), !isNext("](") { position += 1 }
+        while position < source.count, isSkippable, !isNext("](") { position += 1 }
         guard take("](") else {
             position = start
             return true
@@ -131,12 +140,14 @@ struct MarkdownFidelity {
         return take(")") && URL(string: String(address))?.absoluteString == link.absoluteString
     }
 
-    private func isSkippable(_ scalar: Unicode.Scalar) -> Bool {
-        scalar.properties.isWhitespace || Self.syntax.contains(scalar)
+    private var isSkippable: Bool {
+        // Left over like this it is a link definition, which can be made of nothing but punctuation.
+        if isNext("]:") { return false }
+        return source[position].properties.isWhitespace || Self.syntax.contains(source[position])
     }
 
     private mutating func skipSyntax() {
-        while position < source.count, isSkippable(source[position]) { position += 1 }
+        while position < source.count, isSkippable { position += 1 }
     }
 
     private func isNext(_ text: String) -> Bool {

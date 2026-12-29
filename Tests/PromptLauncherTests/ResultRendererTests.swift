@@ -95,6 +95,9 @@ import Testing
         "| a |\n|---|\n| 1 | hidden |",
         "**An** entity: &#104;idden",
         "4. four\n9. shown as five",
+        "1. ```swift\n   let x = 1\n   ```",
+        "1. - nested",
+        "**Note**\n\n[#]: #",
     ])
     func markdownThatWouldHideTextIsShownAsWritten(_ text: String) {
         #expect(TextShape(of: text) == .plain)

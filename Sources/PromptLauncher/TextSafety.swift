@@ -31,7 +31,11 @@ enum TextSafety {
         case 0xFE00...0xFE02, 0xE0100...0xE01EF: return previous?.properties.isIdeographic ?? false
         case 0x200C, 0x200D:
             guard let previous else { return false }
-            return !previous.isASCII && !previous.properties.isWhitespace && previous.value != 0x200C && previous.value != 0x200D
+            // Arabic and the scripts of South and Southeast Asia, and emoji.
+            switch previous.value {
+            case 0x0600...0x109F, 0x1780...0x18AF, 0xFB50...0xFDFF, 0xFE70...0xFEFC, 0xFE0F: return true
+            default: return !previous.isASCII && previous.properties.isEmoji
+            }
         default: return !scalar.properties.isDefaultIgnorableCodePoint
         }
     }
