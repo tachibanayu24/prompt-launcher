@@ -104,7 +104,7 @@ final class RunSession: ObservableObject {
                         if case .usage(let total) = chunk { usage = total }
                         continue
                     }
-                    pending += TextSafety.clean(delta)
+                    pending += TextSafety.clean(delta, after: pending.unicodeScalars.last ?? self.output.unicodeScalars.last)
                     if ContinuousClock.now - shownAt >= RunSession.updateInterval {
                         self.output += pending
                         pending = ""

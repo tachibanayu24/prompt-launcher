@@ -75,6 +75,61 @@ import Testing
         #expect(TextShape(of: "- one\n  - nested `two`") == .markdown)
     }
 
+    /// Each of these is Markdown with text that rendering leaves out, and that pasting would not.
+    @Test(arguments: [
+        "**See** [a].\n\n[a]:https://example.com/hidden",
+        "**See** [a].\n\n[a]:\nhttps://example.com/hidden",
+        "**See** [a].\n\n[a]: https://example.com\n\"hidden\nlines\"",
+        "> **See** [a].\n>\n> [a]: https://example.com/hidden",
+        "- **See** [a].\n\n  [a]: https://example.com/hidden",
+        "**Note**[^1]\n\n[^1]: hidden",
+        "```swift hidden words\nlet x = 1\n```",
+        "```hidden\nlet x = 1\n```",
+        "~~~ ;&$\nlet x = 1\n~~~",
+        "```swift\n```\n\n**text**",
+        "**An** ![image](https://example.com/hidden.png)",
+        "**A** [link](https://example.com \"hidden\")",
+        "**A** [link](https://example.com 'hidden\nlines')",
+        "**A** [link](file:///hidden)",
+        "**An** empty [](https://example.com/hidden) link",
+        "| a |\n|---|\n| 1 | hidden |",
+        "**An** entity: &#104;idden",
+        "4. four\n9. shown as five",
+        "1. ```swift\n   let x = 1\n   ```",
+        "1. - nested",
+        "**Note**\n\n[#]: #",
+    ])
+    func markdownThatWouldHideTextIsShownAsWritten(_ text: String) {
+        #expect(TextShape(of: text) == .plain)
+    }
+
+    @Test(arguments: [
+        "# Title #\n\nSetext\n===\n\nSome ***both***, __bold__, ~~gone~~, `` a`b `` and 2 \\* 3.  \nNext\n\n---\n\nEnd",
+        "3. three\n4. four\n   - nested **x**\n\n     ```sh\n     ls -la | wc\n     ```\n5) other",
+        "- [x] done\n- [ ] todo\n* - -1",
+        "> quoted\n> > twice, with `code`\n\n```c++\n// [a]: b\n# x\n```\n\n~~~\n- plain\n~~~",
+        "| a | b |\n|:--|--:|\n| x\\|y | |\n| [l](https://example.com) | **2** |",
+        "[a](https://example.com/a_(b)?q=1&r=2), [**b** c](https://example.com/日本), <https://example.com/d>, https://example.com/e and [[1]](https://example.com).",
+        "**太字**と`コード`、<b>HTML</b> <!-- shown --> 👩‍👩‍👧 é",
+    ])
+    func markdownThatShowsAllOfItsTextIsRendered(_ text: String) {
+        #expect(TextShape(of: text) == .markdown)
+    }
+
+    /// The end of an answer that is still coming in must not flip the whole of it back and forth.
+    @Test func anAnswerBeingWrittenStaysRendered() {
+        let text = "# Title\n\nSome [link](https://example.com).\n\n```swift\nlet x = 1\n```\n\n1. one\n2. two"
+        for end in 3...text.count {
+            #expect(TextShape(of: String(text.prefix(end)), isComplete: false) == .markdown, "at \(end)")
+        }
+        #expect(TextShape(of: text) == .markdown)
+    }
+
+    @Test func aCheckboxIsOnlyTakenOutWhereABoxIsDrawn() {
+        #expect(render("- a\n\n  [x] b").string == "•\ta\n[x] b")
+        #expect(render("1. [x] a").string == "1.\t[x] a")
+    }
+
     @Test func onlyWebLinksCanBeClicked() {
         let rendered = render("[site](https://example.com/a) [app](file:///Applications/Calculator.app) [share](smb://evil.example/x) "
                               + "[js](javascript:alert(1)) [pane](x-apple.systempreferences:com.apple.preference.security) [mail](mailto:a@example.com)")

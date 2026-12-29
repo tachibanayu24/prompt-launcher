@@ -60,6 +60,20 @@ import Testing
         #expect(TextSafety.clean("日本語 🙏 é") == "日本語 🙏 é")
     }
 
+    @Test func invisibleCharactersAreRemoved() {
+        #expect(TextSafety.clean("a\u{E0001}\u{E0068}\u{E0069}\u{E007F}b") == "ab")
+        #expect(TextSafety.clean("a\u{200B}\u{2060}\u{2063}\u{FEFF}\u{00AD}\u{034F}\u{3164}\u{FFF9}b") == "ab")
+        // Selectors and joiners stay only where they shape the character before them.
+        #expect(TextSafety.clean("a\u{FE0F}\u{E0100}\u{E0101}\u{200D}\u{200D}b") == "ab")
+        #expect(TextSafety.clean("葛\u{E0100}\u{E0101} ❤\u{FE0F}\u{FE0F}\u{200D}\u{200D}🔥") == "葛\u{E0100} ❤\u{FE0F}\u{200D}🔥")
+        #expect(TextSafety.clean("\u{200D}a\u{3000}\u{200D}b") == "a\u{3000}b")
+        #expect(TextSafety.clean("日\u{200C}本\u{200D}語") == "日本語")
+        // An answer comes in chunks, cut anywhere.
+        #expect(TextSafety.clean("\u{FE0F}", after: "❤") == "\u{FE0F}")
+        #expect(TextSafety.clean("\u{FE0F}", after: "a") == "")
+        for kept in ["👩‍👩‍👧 ❤️‍🔥 1️⃣ 👍🏽 🇯🇵", "葛\u{E0100}城", "می\u{200C}خواهم"] { #expect(TextSafety.clean(kept) == kept) }
+    }
+
     @Test func translationNamesTheLanguage() {
         #expect(PromptCommand.translateToJapanese.prompt.contains("Translate the text into Japanese."))
         #expect(PromptCommand.translateToEnglish.prompt.contains("Translate the text into English."))

@@ -21,11 +21,11 @@
 ## Features
 
 - **Translate what you select.** Select text in any app and press `⌘⇧J` for Japanese or `⌘⇧E` for English. The answer streams into a panel that floats above your windows.
-- **Put it back in place.** `Return` pastes the result over the selection and then restores your clipboard. `⌘C` copies the result instead.
+- **Put it back in place.** `Return` pastes the result over the selection and then restores your clipboard, for this Mac only. `⌘C` copies the result instead.
 - **Your own commands.** A command is a name, a prompt and a shortcut. Add "Fix grammar", "Summarize" or another language in Settings. Each one can use its own model.
 - **Ask anything.** Press `⌃⇧⌘` together and let go, then type a question, about the selected text or about nothing in particular. Follow-up questions keep the conversation going.
 - **Ask about what you can't select.** The camera button lets you pick a part of the screen and sends it with your question. You can also paste an image with `⌘V`.
-- **Readable answers.** Markdown is shown as headings, lists, tables and code blocks. Text with box-drawing characters, such as a table from a terminal, stays monospaced and aligned.
+- **Readable answers.** Markdown is shown as headings, lists, tables and code blocks. Text with box-drawing characters, such as a table from a terminal, stays monospaced and aligned. An answer that rendering would hide a part of is shown as written.
 - **Time and tokens.** The panel's header shows how long an answer took, the tokens sent (`↑`) and received (`↓`), and the model, which you can switch there.
 - **No server in between.** The app calls the Gemini API directly with your key. There is no account and no telemetry.
 
@@ -141,7 +141,7 @@ The default model is `gemini-3.1-flash-lite`. The panel's menu offers other Gemi
 | `Gemini` | The streaming API client |
 | `RunSession` | One command running on a text, or a conversation |
 | `PanelController`, `PanelPlacement` | The floating panel, its keys, and its position on each display |
-| `ResultView`, `ResultRenderer` | The panel's content, and Markdown rendering |
+| `ResultView`, `ResultRenderer`, `MarkdownFidelity` | The panel's content, Markdown rendering, and the check that it hides nothing |
 | `ModifierChord` | Noticing `⌃⇧⌘` pressed on their own |
 | `ScreenCapture`, `AttachedImage` | Picking a part of the screen, and preparing images to send |
 
