@@ -104,7 +104,7 @@ final class RunSession: ObservableObject {
                         if case .usage(let total) = chunk { usage = total }
                         continue
                     }
-                    pending += TextSafety.clean(delta)
+                    pending += TextSafety.clean(delta, after: pending.unicodeScalars.last ?? self.output.unicodeScalars.last)
                     if ContinuousClock.now - shownAt >= RunSession.updateInterval {
                         self.output += pending
                         pending = ""
@@ -112,8 +112,7 @@ final class RunSession: ObservableObject {
                     }
                 }
                 guard let self, self.generation == generation else { return }
-                // Once more as a whole: what is invisible depends on the characters around it, also across chunks.
-                self.output = TextSafety.clean(self.output + pending).trimmingCharacters(in: .whitespacesAndNewlines)
+                self.output = (self.output + pending).trimmingCharacters(in: .whitespacesAndNewlines)
                 self.stats = Stats(duration: ContinuousClock.now - startedAt, usage: usage)
                 self.phase = .done
             } catch {

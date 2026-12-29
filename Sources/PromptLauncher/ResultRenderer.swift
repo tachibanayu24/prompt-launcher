@@ -356,8 +356,9 @@ struct MarkdownRenderer {
             if context.markedItems.insert(item.identity).inserted {
                 var marker = item.ordered ? "\(item.ordinal)." : "•"
                 var markerColor = color.faded(by: 0.25)
-                // Task items keep their text marker out of the way: drawn as a box instead.
-                if let first = runs.first {
+                // Task items keep their text marker out of the way: drawn as a box instead. A numbered one keeps both
+                // its number and the marker.
+                if !item.ordered, let first = runs.first {
                     let head = String(parsed[first.range].characters)
                     if head.hasPrefix("[ ] ") { marker = "☐" } else if head.hasPrefix("[x] ") || head.hasPrefix("[X] ") { marker = "☑"; markerColor = .controlAccentColor }
                     isTask = marker == "☐" || marker == "☑"

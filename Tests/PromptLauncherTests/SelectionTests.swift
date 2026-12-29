@@ -40,6 +40,23 @@ import Testing
         }
     }
 
+    /// The clipboard changes hands between the look at its marks and the reading of its text.
+    @Test func aCopyThatChangesWhileItIsReadIsNotTaken() {
+        final class Late: NSObject, NSPasteboardTypeOwner {
+            func pasteboard(_ sender: NSPasteboard, provideDataForType type: NSPasteboard.PasteboardType) {
+                sender.clearContents()
+                sender.setString("secret", forType: .string)
+            }
+        }
+        withPasteboard { pasteboard in
+            let saved = Selection.Snapshot(pasteboard)
+            let owner = Late()
+            pasteboard.declareTypes([.string], owner: owner)
+            #expect(Selection.takeCopy(from: pasteboard, restoring: saved) == nil)
+            #expect(pasteboard.string(forType: .string) == "secret")
+        }
+    }
+
     @Test func whatWasMarkedIsPutBackMarked() {
         withPasteboard { pasteboard in
             put("secret", marks: [Self.concealed], on: pasteboard)

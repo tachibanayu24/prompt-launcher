@@ -8,9 +8,10 @@ enum TextSafety {
     /// The answer as it may be shown and pasted: without control characters (an escape sequence pasted into a
     /// terminal is a command), without the bidirectional overrides that make text read differently from what it
     /// is, and without invisible characters, which can spell out a text of their own. Line breaks and tabs stay.
-    static func clean(_ text: String) -> String {
+    /// `last` is what the text goes on from, when it comes in chunks.
+    static func clean(_ text: String, after last: Unicode.Scalar? = nil) -> String {
         var cleaned = String.UnicodeScalarView()
-        var previous: Unicode.Scalar?
+        var previous = last
         for scalar in text.unicodeScalars where isKept(scalar, after: previous) {
             cleaned.append(scalar)
             previous = scalar
@@ -25,10 +26,12 @@ enum TextSafety {
         case 0x202A...0x202E, 0x2066...0x2069: return false
         case 0xFFF9...0xFFFB: return false
         // These shape the character before them, and stay only where they can: in an emoji, in a variant of an
-        // ideograph, between the letters of scripts that join. The start of a chunk is given the benefit.
-        case 0xFE0E, 0xFE0F: return previous?.properties.isEmoji ?? true
-        case 0xFE00...0xFE02, 0xE0100...0xE01EF: return previous?.properties.isIdeographic ?? true
-        case 0x200C, 0x200D: return previous.map { !$0.isASCII && $0.value != 0x200C && $0.value != 0x200D } ?? true
+        // ideograph, between the letters of scripts that join.
+        case 0xFE0E, 0xFE0F: return previous?.properties.isEmoji ?? false
+        case 0xFE00...0xFE02, 0xE0100...0xE01EF: return previous?.properties.isIdeographic ?? false
+        case 0x200C, 0x200D:
+            guard let previous else { return false }
+            return !previous.isASCII && !previous.properties.isWhitespace && previous.value != 0x200C && previous.value != 0x200D
         default: return !scalar.properties.isDefaultIgnorableCodePoint
         }
     }

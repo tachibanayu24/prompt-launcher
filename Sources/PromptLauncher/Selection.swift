@@ -116,7 +116,9 @@ enum Selection {
         let copied = pasteboard.changeCount
         let isConcealed = pasteboard.types?.contains(concealedType) == true
         let text = isConcealed ? nil : pasteboard.string(forType: .string)
-        if pasteboard.changeCount == copied { saved.restore(to: pasteboard) }
+        // Changed while it was read: the text may not be the one that was looked at, and is not ours to put away.
+        guard pasteboard.changeCount == copied else { return nil }
+        saved.restore(to: pasteboard)
         guard let text, !text.isBlank else { return nil }
         return text
     }

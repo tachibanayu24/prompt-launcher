@@ -66,6 +66,10 @@ import Testing
         // Selectors and joiners stay only where they shape the character before them.
         #expect(TextSafety.clean("a\u{FE0F}\u{E0100}\u{E0101}\u{200D}\u{200D}b") == "ab")
         #expect(TextSafety.clean("葛\u{E0100}\u{E0101} ❤\u{FE0F}\u{FE0F}\u{200D}\u{200D}🔥") == "葛\u{E0100} ❤\u{FE0F}\u{200D}🔥")
+        #expect(TextSafety.clean("\u{200D}a\u{3000}\u{200D}b") == "a\u{3000}b")
+        // An answer comes in chunks, cut anywhere.
+        #expect(TextSafety.clean("\u{FE0F}", after: "❤") == "\u{FE0F}")
+        #expect(TextSafety.clean("\u{FE0F}", after: "a") == "")
         for kept in ["👩‍👩‍👧 ❤️‍🔥 1️⃣ 👍🏽 🇯🇵", "葛\u{E0100}城", "می\u{200C}خواهم"] { #expect(TextSafety.clean(kept) == kept) }
     }
 

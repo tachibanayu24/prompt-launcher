@@ -124,6 +124,7 @@ import Testing
 
     @Test func aCheckboxIsOnlyTakenOutWhereABoxIsDrawn() {
         #expect(render("- a\n\n  [x] b").string == "•\ta\n[x] b")
+        #expect(render("1. [x] a").string == "1.\t[x] a")
     }
 
     @Test func onlyWebLinksCanBeClicked() {
