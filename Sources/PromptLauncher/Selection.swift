@@ -105,14 +105,24 @@ enum Selection {
                 if attempt == 4 { onWait() }
                 continue
             }
-            let copied = pasteboard.changeCount
-            let text = pasteboard.string(forType: .string)
-            if pasteboard.changeCount == copied { saved.restore(to: pasteboard) }
-            guard let text, !text.isBlank else { return nil }
-            return text
+            return takeCopy(from: pasteboard, restoring: saved)
         }
         return nil
     }
+
+    /// What an app just copied, with the clipboard put back. A secret — a password manager marks what it copies
+    /// as one — is no selection to send anywhere.
+    static func takeCopy(from pasteboard: NSPasteboard, restoring saved: Snapshot) -> String? {
+        let copied = pasteboard.changeCount
+        let isConcealed = pasteboard.types?.contains(concealedType) == true
+        let text = isConcealed ? nil : pasteboard.string(forType: .string)
+        if pasteboard.changeCount == copied { saved.restore(to: pasteboard) }
+        guard let text, !text.isBlank else { return nil }
+        return text
+    }
+
+    /// nspasteboard.org: a password or the like.
+    private static let concealedType = NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType")
 
     /// Our own text on the clipboard, marked so clipboard managers and other devices leave it alone.
     /// Returns the change count that identifies it.
@@ -172,17 +182,22 @@ enum Selection {
     }
 
     /// Everything on the clipboard, so a borrowed ⌘C / ⌘V doesn't cost the user what they had copied.
-    private struct Snapshot {
+    struct Snapshot {
         private let items: [[NSPasteboard.PasteboardType: Data]]
 
         init(_ pasteboard: NSPasteboard) {
             items = (pasteboard.pasteboardItems ?? []).map { item in
-                Dictionary(uniqueKeysWithValues: item.types.compactMap { type in item.data(forType: type).map { (type, $0) } })
+                Dictionary(uniqueKeysWithValues: item.types.compactMap { type in
+                    // A mark says what it has to say without any data.
+                    let isMark = type.rawValue.hasPrefix("org.nspasteboard.")
+                    return (item.data(forType: type) ?? (isMark ? Data() : nil)).map { (type, $0) }
+                })
             }
         }
 
         func restore(to pasteboard: NSPasteboard) {
-            pasteboard.clearContents()
+            // Whether it was meant for this Mac only can't be read from the clipboard, so it is taken to be.
+            pasteboard.prepareForNewContents(with: .currentHostOnly)
             guard !items.isEmpty else { return }
             pasteboard.writeObjects(items.map { data in
                 let item = NSPasteboardItem()

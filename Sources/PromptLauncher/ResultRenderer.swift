@@ -9,10 +9,11 @@ enum TextShape: Equatable {
     /// Headings, lists, code, tables: rendered.
     case markdown
 
-    init(of text: String) {
+    /// `isComplete` is false while the text is still being written.
+    init(of text: String, isComplete: Bool = true) {
         if TextShape.isPreformatted(text) {
             self = .preformatted
-        } else if TextShape.looksLikeMarkdown(text) {
+        } else if TextShape.looksLikeMarkdown(text), MarkdownFidelity.showsAll(of: text, isComplete: isComplete) {
             self = .markdown
         } else {
             self = .plain
@@ -26,10 +27,10 @@ enum TextShape: Equatable {
     /// Plain prose is left alone: only text that uses Markdown's own syntax is rendered as Markdown.
     static func looksLikeMarkdown(_ text: String) -> Bool {
         func has(_ pattern: String, in text: String) -> Bool { text.range(of: pattern, options: .regularExpression) != nil }
-        // What rendering would drop or merge is shown as written, since it is pasted as written: link
-        // definitions vanish from rendered Markdown, and the two sides of a diff both become bullets.
-        if has(#"(?m)^ {0,3}\[[^\]\n]{1,200}\]:[ \t]"#, in: text) { return false }
+        // The two sides of a diff would both become bullets.
         if has(#"(?m)^\+[^+\n]"#, in: text), has(#"(?m)^-[^-\n]"#, in: text) { return false }
+        // Dozens of lists or quotes inside each other on one line are no document, only slow to lay out.
+        if has(#"(?m)^[ \t]{0,12}(>[ \t]{0,4}|([-*+]|\d{1,3}[.)])[ \t]{1,4}){32}"#, in: text) { return false }
         // Beyond that the start of a text tells; reading all of a long one would only cost time.
         let head = String(text.prefix(4000))
         if blockSigns.contains(where: { has($0, in: head) }) { return true }
@@ -90,10 +91,14 @@ struct MarkdownRenderer {
     /// A line break inside a paragraph (U+2028), so the lines stay one paragraph.
     static let lineSeparator = "\u{2028}"
 
-    func render(_ source: String) -> NSAttributedString {
+    static func parse(_ source: String) -> AttributedString? {
         let options = AttributedString.MarkdownParsingOptions(allowsExtendedAttributes: false, interpretedSyntax: .full,
                                                               failurePolicy: .returnPartiallyParsedIfPossible)
-        guard let parsed = try? AttributedString(markdown: source, options: options) else {
+        return try? AttributedString(markdown: source, options: options)
+    }
+
+    func render(_ source: String) -> NSAttributedString {
+        guard let parsed = MarkdownRenderer.parse(source) else {
             return ResultRenderer.render(source, shape: .plain, fontSize: fontSize, color: color)
         }
 
@@ -339,6 +344,7 @@ struct MarkdownRenderer {
             style.paragraphSpacing = 7
         }
 
+        var isTask = false
         // Lists: a marker hanging in the indent, once per item.
         if let item = items.first {
             let depth = CGFloat(items.count)
@@ -354,6 +360,7 @@ struct MarkdownRenderer {
                 if let first = runs.first {
                     let head = String(parsed[first.range].characters)
                     if head.hasPrefix("[ ] ") { marker = "☐" } else if head.hasPrefix("[x] ") || head.hasPrefix("[X] ") { marker = "☑"; markerColor = .controlAccentColor }
+                    isTask = marker == "☐" || marker == "☑"
                 }
                 body.append(NSAttributedString(string: marker + "\t", attributes: [
                     .font: item.ordered ? NSFont.monospacedDigitSystemFont(ofSize: fontSize, weight: .regular) : NSFont.systemFont(ofSize: fontSize, weight: .heavy),
@@ -372,9 +379,7 @@ struct MarkdownRenderer {
         var isFirstRun = true
         for run in runs {
             var text = String(parsed[run.range].characters)
-            if isFirstRun, items.first != nil, text.hasPrefix("[ ] ") || text.hasPrefix("[x] ") || text.hasPrefix("[X] ") {
-                text.removeFirst(4)
-            }
+            if isFirstRun, isTask { text.removeFirst(4) }
             isFirstRun = false
             body.append(inline(text, run: run, font: font, color: textColor))
         }

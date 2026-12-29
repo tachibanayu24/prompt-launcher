@@ -6,17 +6,30 @@ enum TextSafety {
     static let maxSelectionLength = 20_000
 
     /// The answer as it may be shown and pasted: without control characters (an escape sequence pasted into a
-    /// terminal is a command) and without the bidirectional overrides that make text read differently from
-    /// what it is. Line breaks and tabs stay.
+    /// terminal is a command), without the bidirectional overrides that make text read differently from what it
+    /// is, and without invisible characters, which can spell out a text of their own. Line breaks and tabs stay.
     static func clean(_ text: String) -> String {
-        String(String.UnicodeScalarView(text.unicodeScalars.filter { scalar in
-            switch scalar.value {
-            case 0x09, 0x0A: true
-            case 0x0D: false
-            case 0x00...0x1F, 0x7F...0x9F: false
-            case 0x202A...0x202E, 0x2066...0x2069: false
-            default: true
-            }
-        }))
+        var cleaned = String.UnicodeScalarView()
+        var previous: Unicode.Scalar?
+        for scalar in text.unicodeScalars where isKept(scalar, after: previous) {
+            cleaned.append(scalar)
+            previous = scalar
+        }
+        return String(cleaned)
+    }
+
+    private static func isKept(_ scalar: Unicode.Scalar, after previous: Unicode.Scalar?) -> Bool {
+        switch scalar.value {
+        case 0x09, 0x0A: return true
+        case 0x00...0x1F, 0x7F...0x9F: return false
+        case 0x202A...0x202E, 0x2066...0x2069: return false
+        case 0xFFF9...0xFFFB: return false
+        // These shape the character before them, and stay only where they can: in an emoji, in a variant of an
+        // ideograph, between the letters of scripts that join. The start of a chunk is given the benefit.
+        case 0xFE0E, 0xFE0F: return previous?.properties.isEmoji ?? true
+        case 0xFE00...0xFE02, 0xE0100...0xE01EF: return previous?.properties.isIdeographic ?? true
+        case 0x200C, 0x200D: return previous.map { !$0.isASCII && $0.value != 0x200C && $0.value != 0x200D } ?? true
+        default: return !scalar.properties.isDefaultIgnorableCodePoint
+        }
     }
 }

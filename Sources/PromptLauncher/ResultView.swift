@@ -152,7 +152,8 @@ struct SessionView: View {
             let waiting = session.phase == .running && session.output.isEmpty
             let text = waiting ? session.source : session.output
             // The stand-in is shown as it is: only an answer is rendered.
-            let shape: TextShape = waiting ? (TextShape.isPreformatted(text) ? .preformatted : .plain) : TextShape(of: text)
+            let shape: TextShape = waiting ? (TextShape.isPreformatted(text) ? .preformatted : .plain)
+                : TextShape(of: text, isComplete: session.phase != .running)
             ResultText(content: .init(text: text, shape: shape, fontSize: prefs.textSize, dimmed: waiting), height: $textHeight)
                 .padding(.vertical, 16)
                 .frame(minHeight: 0, maxHeight: middleHeight)
@@ -274,12 +275,12 @@ private struct Transcript: View {
                 .frame(height: 22)
                 .accessibilityLabel("Waiting for the answer")
         } else {
-            answer(session.output)
+            answer(session.output, isComplete: session.phase != .running)
         }
     }
 
-    private func answer(_ text: String) -> some View {
-        AnswerText(content: .init(text: text, shape: TextShape(of: text), fontSize: fontSize, dimmed: false))
+    private func answer(_ text: String, isComplete: Bool = true) -> some View {
+        AnswerText(content: .init(text: text, shape: TextShape(of: text, isComplete: isComplete), fontSize: fontSize, dimmed: false))
             .frame(maxWidth: .infinity, alignment: .leading)
     }
 }

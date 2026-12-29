@@ -112,7 +112,8 @@ final class RunSession: ObservableObject {
                     }
                 }
                 guard let self, self.generation == generation else { return }
-                self.output = (self.output + pending).trimmingCharacters(in: .whitespacesAndNewlines)
+                // Once more as a whole: what is invisible depends on the characters around it, also across chunks.
+                self.output = TextSafety.clean(self.output + pending).trimmingCharacters(in: .whitespacesAndNewlines)
                 self.stats = Stats(duration: ContinuousClock.now - startedAt, usage: usage)
                 self.phase = .done
             } catch {
